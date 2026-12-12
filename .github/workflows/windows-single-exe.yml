@@ -81,6 +81,9 @@ jobs:
           python -m pip --isolated install --index-url https://pypi.org/simple -r requirements-build.txt
       - name: Build and smoke test
         shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
         run: |
           Set-Location -LiteralPath $env:BUILD_ROOT
           python build.py
