@@ -280,10 +280,10 @@ replace("test_desktop.py", "    def test_timeout_is_reported(self):", '''    def
 
     def test_uac_timeout_fallback(self):
         with tempfile.TemporaryDirectory(prefix='driverfinder-') as td:
-            with patch.object(desktop,'spawn_backend',return_value=None):
+            with patch.object(desktop,'spawn_backend',return_value=None), patch.object(desktop.engine,'is_admin',return_value=False):
                 url = desktop.connect_backend(Path(td)/'ready.json')
-            self.assertFalse(desktop.api(url,'state')['admin'])
-            self.assertTrue(desktop.api(url,'shutdown')['ok'])
+                self.assertFalse(desktop.api(url,'state')['admin'])
+                self.assertTrue(desktop.api(url,'shutdown')['ok'])
 
     def test_timeout_is_reported(self):''')
 p = root / "native/versioninfo.json"
