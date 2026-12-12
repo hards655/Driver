@@ -150,7 +150,7 @@ replace('server.py', '''        found,note=offline.candidate(d,index)
                 mark_device(d,status,result['version'],'Локальна база',note)
                 if status in ('outdated','missing'):
                     matches+=1;key=secrets.token_hex(8)
-                    publish({'key':key,'source':'DriverFinder','name':d.get('Name') or 'Невідомий пристрій','provider':result['provider'] or 'Локальна база','hwid':(engine.ids(d) or [''])[0],'version':str(d.get('Version') or '—')+' → '+result['version'],'status':'ready','message':note,'allowed':True}, {'source':'local','instance':d.get('Instance'),'path':str(result['path'])})
+                    publish({'key':key,'source':'DriverFinder','name':d.get('Name') or 'Невідомий пристрій','provider':result['provider'] or 'Локальна база','hwid':(engine.ids(d) or [''])[0],'version':str(d.get('Version') or '—')+' → '+result['version'],'status':'ready','message':note,'allowed':True}, {'source':'local','instance':d.get('Instance'),'path':str(result['path']),'expected_version':result['version']})
             else:
                 mark_device(d,note=note,source='Локальна база')''')
 replace('server.py','def scan(use_dp):', '''def scan(use_dp):
@@ -188,7 +188,7 @@ s=s[:start]+'''                if candidates:
                         if status in ('outdated','missing'):
                             matches+=1
                             key=secrets.token_hex(8)
-                            publish({'key':key,'source':'DriverFinder','name':name,'provider':result['provider'] or 'Публічний каталог','hwid':hwid,'version':str(d.get('Version') or '—')+' → '+result['version'],'status':'ready','message':note,'allowed':True,'page':page}, {'source':'dp','instance':d.get('Instance'),'url':url})
+                            publish({'key':key,'source':'DriverFinder','name':name,'provider':result['provider'] or 'Публічний каталог','hwid':hwid,'version':str(d.get('Version') or '—')+' → '+result['version'],'status':'ready','message':note,'allowed':True,'page':page}, {'source':'dp','instance':d.get('Instance'),'url':url,'expected_version':result['version']})
                     else:
                         mark_device(d,note=note,source='DriverFinder')
                     log(f'{name}: {note}')
@@ -268,6 +268,15 @@ class StatusTests(unittest.TestCase):
                 self.assertEqual(probe.files('example')[0],[])
                 self.assertEqual(mock.call_count,1)
 ''',encoding='utf-8')
+# Revalidate the version observed during scanning if the package changes.
+replace('engine.py', '''            if m and (missing or (inf_class(p)==str(device.get('Class') or '').lower() and inf_version(p) is not None and inf_version(p)>current)): candidates.append((m[0],p,m[1]))''', '''            observed=version_tuple(row.get('expected_version'))
+            if observed and inf_version(p)!=observed:
+                continue
+            if m and (missing or (inf_class(p)==str(device.get('Class') or '').lower() and inf_version(p) is not None and inf_version(p)>current)): candidates.append((m[0],p,m[1]))''')
+# Older offline fixture lacked provider information. The newer regression tests
+# explicitly verify that missing or differing provider data is not "current".
+replace('test_offline.py', "'Version':version,'Class':'Net'", "'Version':version,'Provider':'Realtek','Class':'Net'")
+replace('test_offline.py', "INF.replace('Class=Net','DriverVer=12/01/2025,'+ver+'\\nClass=Net')", "INF.replace('Class=Net','Provider=Realtek\\nDriverVer=12/01/2025,'+ver+'\\nClass=Net')")
 p=root/'native/versioninfo.json'
 v=json.loads(p.read_text(encoding='utf-8'))
 for key in ('FileVersion','ProductVersion'):
