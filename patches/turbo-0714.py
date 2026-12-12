@@ -19,12 +19,15 @@ class Prefetch:
         self.stop=stop
         self.pool=ThreadPoolExecutor(max_workers=workers,thread_name_prefix='catalog')
         self.workers=workers;self.interval=interval
-        self.lock=threading.Lock()
+        self.lock=threading.Lock();self.slots=threading.BoundedSemaphore(workers)
         self.pending={};self.code=0;self.next_start=0
     def __enter__(self):return self
     def __exit__(self,*args):
         self.pool.shutdown(wait=True,cancel_futures=True)
     def _read(self,url):
+        with self.slots:
+            return self._limited_read(url)
+    def _limited_read(self,url):
         # Share the original minimum request interval across workers. Only
         # overlap response latency; never evade a rate or access restriction.
         with self.lock:
@@ -87,6 +90,7 @@ replace('server.py',"""        if STOP.is_set():raise catalog.BrowserUnavailable
         try:
             if direct_read:return direct_read(url)
             with catalog.request(url) as resp:""")
+replace('server.py',"            if e.code!=403:raise\n            log('DriverFinder:","            if e.code!=403:raise\n            if guard:guard(url)\n            log('DriverFinder:")
 replace('server.py','def scan(use_dp):','def scan(use_dp,turbo=False):')
 replace('server.py',"""        scan_with_versions(use_dp,probe)
 
@@ -194,7 +198,6 @@ replace('DriverFinderByFilonenko.html',"function confirmInstall(rows){pending=ro
 replace('DriverFinderByFilonenko.html',"""Кандидати DriverFinder перевірятимуться перед встановленням; неоднозначні будуть пропущені.""","""Знайдені пакети спочатку перевіряються за INF; встановлюються тільки підтверджені оновлення. Неоднозначні будуть пропущені.""")
 replace('DriverFinderByFilonenko.html',"$('update').onclick=()=>confirmInstall(eligible());","$('update').onclick=()=>confirmInstall(allCandidates(),true);$('verifyAll').onclick=()=>{if(confirm('Завантажити знайдені ZIP лише для перевірки версій (до 512 МБ)? Драйвери не встановлюватимуться.'))command('verify-batch',{keys:checkable().map(r=>r.key),confirmed:true})};")
 replace('DriverFinderByFilonenko.html',"command('install',{keys:pending,confirmed:true,withoutRestore:$('withoutRestore').checked})","command(batchInstall?'update-all':'install',{keys:pending,confirmed:true,withoutRestore:$('withoutRestore').checked})")
-replace('DriverFinderByFilonenko.html',"""text('finderMatches',state.scanStatus""","""text('finderMatches',state.scanStatus""") 
 replace('DriverFinderByFilonenko.html','Версія 0.7.13 · Windows x64','Версія 0.7.14 TURBO · Windows x64')
 (root/'test_turbo.py').write_text(r'''import threading,time,unittest
 from unittest.mock import patch
