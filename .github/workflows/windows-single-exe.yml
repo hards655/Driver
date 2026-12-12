@@ -17,6 +17,8 @@ on:
       - '**/windows.ps1'
       - '**/test_*.py'
       - '**/DriverFinder.ico'
+      - '.github/workflows/windows-single-exe.yml'
+      - 'patches/startup-071.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,6 +61,9 @@ jobs:
         with:
           go-version: '1.25.x'
           cache: false
+      - name: Apply startup hotfix
+        shell: pwsh
+        run: python "$env:GITHUB_WORKSPACE/patches/startup-071.py" "$env:BUILD_ROOT"
       - name: Install build dependencies
         shell: pwsh
         run: |
@@ -95,7 +100,7 @@ jobs:
         with:
           name: DriverFinderByFilonenko-Windows-x64
           path: artifact
-      - name: Publish v0.7.0 preview
+      - name: Publish v0.7.1 preview
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,12 +116,12 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksum = Join-Path (Get-Location) 'artifact/SHA256.txt'
           "$hash  DriverFinderByFilonenko.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
-          $tag = 'v0.7.0'
+          $tag = 'v0.7.1'
           gh release view $tag --repo $env:GH_REPO 2>$null
           if ($LASTEXITCODE -eq 0) {
             throw 'Release already exists; refusing to overwrite published files.'
           }
-          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.0 - Windows x64' --prerelease --notes 'Native startup splash, progress and persistent startup log. Original main HTML UI unchanged. Windows executable icon and version metadata embedded. Local backend startup smoke test required. WebView2 Runtime required. Unsigned preview; UAC, WebView2 GUI and actual driver installation on physical PCs require verification.'
+          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.1 - Windows x64' --prerelease --notes 'Startup hotfix: wait for backend exit before build cleanup; diagnostic fallback to read-only mode if elevated backend exits before initialization. Native startup splash, progress and persistent startup log. Original main HTML UI unchanged. Windows executable icon and version metadata embedded. Local backend startup smoke test required. WebView2 Runtime required. Unsigned preview; UAC, WebView2 GUI and actual driver installation on physical PCs require verification.'
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
           gh release view $tag --repo $env:GH_REPO --json url,assets,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
