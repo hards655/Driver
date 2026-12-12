@@ -2,7 +2,20 @@ name: Build Windows single EXE
 on:
   push:
     paths:
-      - 'DriverFinderByFilonenko_SingleEXE_Build.zip'
+      - '**/DriverFinderByFilonenko_SingleEXE_Build*.zip'
+      - '**/build.py'
+      - '**/requirements-build.txt'
+      - '**/DriverFinderByFilonenko.html'
+      - '**/native/*.go'
+      - '**/desktop.py'
+      - '**/server.py'
+      - '**/engine.py'
+      - '**/catalog.py'
+      - '**/offline.py'
+      - '**/browserflow.py'
+      - '**/windows.ps1'
+      - '**/test_*.py'
+      - '**/DriverFinder.ico'
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,16 +23,33 @@ jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: source
     steps:
       - uses: actions/checkout@v4
-      - name: Extract source archive
-        working-directory: .
+        with:
+          persist-credentials: false
+      - name: Locate and validate source
         shell: pwsh
         run: |
-          Expand-Archive -LiteralPath DriverFinderByFilonenko_SingleEXE_Build.zip -DestinationPath source -Force
+          $ErrorActionPreference = 'Stop'
+          $root = $env:GITHUB_WORKSPACE
+          $sources = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter build.py | Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName 'requirements-build.txt') })
+          if ($sources.Count -eq 0) {
+            $archives = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'DriverFinderByFilonenko_SingleEXE_Build*.zip')
+            if ($archives.Count -ne 1) {
+              throw 'Expected one source ZIP named DriverFinderByFilonenko_SingleEXE_Build.zip, or extracted source files including build.py and requirements-build.txt. Upload the complete source to the repository and commit changes.'
+            }
+            $extract = Join-Path $env:RUNNER_TEMP 'driverfinder-source'
+            Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $extract -Force
+            $sources = @(Get-ChildItem -LiteralPath $extract -Recurse -File -Filter build.py | Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName 'requirements-build.txt') })
+          }
+          if ($sources.Count -ne 1) { throw 'Expected exactly one valid project root containing build.py.' }
+          $project = $sources[0].DirectoryName
+          $required = @('build.py','requirements-build.txt','DriverFinderByFilonenko.html','DriverFinder.ico','desktop.py','server.py','engine.py','catalog.py','offline.py','browserflow.py','windows.ps1','native/main_windows.go','native/extract.go','native/extract_test.go','test_engine.py','test_desktop.py','test_offline.py','test_browserflow.py')
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath (Join-Path $project $file) -PathType Leaf)) { throw "Missing source file: $file" }
+          }
+          "BUILD_ROOT=$project" >> $env:GITHUB_ENV
+          Write-Host "Project source validated: $project"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -29,11 +59,26 @@ jobs:
           go-version: '1.25.x'
           cache: false
       - name: Install build dependencies
-        run: python -m pip --isolated install --index-url https://pypi.org/simple -r requirements-build.txt
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:BUILD_ROOT
+          python -m pip --isolated install --index-url https://pypi.org/simple -r requirements-build.txt
       - name: Build and smoke test
-        run: python build.py
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:BUILD_ROOT
+          python build.py
+      - name: Stage EXE
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:BUILD_ROOT 'dist/Driver finder by Filonenko.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build did not produce the required EXE.' }
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifact'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          Copy-Item -LiteralPath $exe -Destination $out
+          Get-FileHash -LiteralPath $exe -Algorithm SHA256
       - uses: actions/upload-artifact@v4
         with:
           name: DriverFinderByFilonenko-Windows-x64
-          path: source/dist/Driver finder by Filonenko.exe
+          path: artifact/Driver finder by Filonenko.exe
           if-no-files-found: error
