@@ -1,0 +1,39 @@
+name: Build Windows single EXE
+on:
+  push:
+    paths:
+      - 'DriverFinderByFilonenko_SingleEXE_Build.zip'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract source archive
+        working-directory: .
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath DriverFinderByFilonenko_SingleEXE_Build.zip -DestinationPath source -Force
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Install build dependencies
+        run: python -m pip --isolated install --index-url https://pypi.org/simple -r requirements-build.txt
+      - name: Build and smoke test
+        run: python build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DriverFinderByFilonenko-Windows-x64
+          path: source/dist/Driver finder by Filonenko.exe
+          if-no-files-found: error
