@@ -32,6 +32,7 @@ on:
       - 'patches/catalog-card-0713.py'
       - 'patches/turbo-0714.py'
       - 'patches/direct-0715.py'
+      - 'patches/microsoft-0716.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -104,6 +105,8 @@ jobs:
           python "$env:GITHUB_WORKSPACE/patches/turbo-0714.py" "$env:BUILD_ROOT"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python "$env:GITHUB_WORKSPACE/patches/direct-0715.py" "$env:BUILD_ROOT"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python "$env:GITHUB_WORKSPACE/patches/microsoft-0716.py" "$env:BUILD_ROOT"
       - name: Install build dependencies
         shell: pwsh
         run: |
@@ -143,7 +146,7 @@ jobs:
         with:
           name: DriverFinderByFilonenko-Windows-x64
           path: artifact
-      - name: Publish v0.7.15 preview
+      - name: Publish v0.7.16 preview
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -159,12 +162,12 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksum = Join-Path (Get-Location) 'artifact/SHA256.txt'
           "$hash  DriverFinderByFilonenko.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
-          $tag = 'v0.7.15'
+          $tag = 'v0.7.16'
           gh release view $tag --repo $env:GH_REPO 2>$null
           if ($LASTEXITCODE -eq 0) {
             throw 'Release already exists; refusing to overwrite published files.'
           }
-          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.15 TURBO - Windows x64' --prerelease --notes 'Actual WinForms HWND supervision with bounded redraw recovery. Packaged Edge stability test must pass; native WebView2 test outcome is recorded separately. Backend remains alive during recovery. Isolated Edge app fallback if WebView2 fails. DriverPack browser verification is unavailable in the Edge fallback; Windows Update and local drivers remain available. Includes prior authenticated startup handshake. Native startup splash, progress and persistent startup log. Hardware search now prioritizes missing drivers and actual Windows hardware identifiers, including compact ACPI aliases; skips working Microsoft inbox system devices. Installed and available versions plus per-device status; bounded read-only exact-INF inspection at scan time. Unverified packages are not labeled current or automatically queued. Sequential PCI base/revision-free/full hardware lookup and detailed attempt results in the inventory. Search aliases never replace actual Windows IDs during INF validation. Initial HTTP 403 requires explicit permission before opening the catalog; users may skip the external catalog and retain Windows Update. Ordinary catalog windows are hidden after manual approval; real challenges remain manual. Localized catalog URLs for the same exact hardware ID and Windows target are accepted; explicit mismatch diagnostics and ZIP link counts. Public catalog metadata is shown separately from verified INF versions. In-app explicit ZIP verification and per-package install confirmation. Missing OS query accepted only for matching hardware ID and explicit package OS. TURBO mode overlaps up to three catalog requests with shared pacing and concurrent Windows Update. Direct prefetch stops on HTTP 403/429. Batch verification and confirmed Update All install only eligible packages, with restore and signature checks. No external catalog windows during scans. Published Intel HD Graphics 4600 Windows 10 x64 ZIP indexed locally, with freshness unconfirmed. Direct ZIP link extraction and in-app verification. HTTP 403/429 stops remote catalog lookup without blocking Windows Update. Original main layout preserved; verification card distinguishes ordinary catalog pages from real Cloudflare challenges. Manual approval is preserved. Windows executable icon and version metadata embedded. Local backend startup smoke test required. WebView2 Runtime required. Unsigned preview; UAC, WebView2 GUI and actual driver installation on physical PCs require verification.'
+          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.16 TURBO - Windows x64' --prerelease --notes 'Actual WinForms HWND supervision with bounded redraw recovery. Packaged Edge stability test must pass; native WebView2 test outcome is recorded separately. Backend remains alive during recovery. Isolated Edge app fallback if WebView2 fails. DriverPack browser verification is unavailable in the Edge fallback; Windows Update and local drivers remain available. Includes prior authenticated startup handshake. Native startup splash, progress and persistent startup log. Hardware search now prioritizes missing drivers and actual Windows hardware identifiers, including compact ACPI aliases; skips working Microsoft inbox system devices. Installed and available versions plus per-device status; bounded read-only exact-INF inspection at scan time. Unverified packages are not labeled current or automatically queued. Sequential PCI base/revision-free/full hardware lookup and detailed attempt results in the inventory. Search aliases never replace actual Windows IDs during INF validation. Initial HTTP 403 requires explicit permission before opening the catalog; users may skip the external catalog and retain Windows Update. Ordinary catalog windows are hidden after manual approval; real challenges remain manual. Localized catalog URLs for the same exact hardware ID and Windows target are accepted; explicit mismatch diagnostics and ZIP link counts. Public catalog metadata is shown separately from verified INF versions. In-app explicit ZIP verification and per-package install confirmation. Missing OS query accepted only for matching hardware ID and explicit package OS. TURBO mode overlaps up to three catalog requests with shared pacing and concurrent Windows Update. Direct prefetch stops on HTTP 403/429. Batch verification and confirmed Update All install only eligible packages, with restore and signature checks. No external catalog windows during scans. Published Intel HD Graphics 4600 Windows 10 x64 ZIP indexed locally, with freshness unconfirmed. Direct ZIP link extraction and in-app verification. HTTP 403/429 stops remote catalog lookup without blocking Windows Update. Independent read-only Microsoft Update Catalog lookup with correctly encoded compact and full IDs (12 requests max), separate from Windows Update offers. Windows Update includes optional offers and logs configured service and policy diagnostics. Catalog matches are informational until independently verified. Original main layout preserved; verification card distinguishes ordinary catalog pages from real Cloudflare challenges. Manual approval is preserved. Windows executable icon and version metadata embedded. Local backend startup smoke test required. WebView2 Runtime required. Unsigned preview; UAC, WebView2 GUI and actual driver installation on physical PCs require verification.'
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
           gh release view $tag --repo $env:GH_REPO --json url,assets,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
