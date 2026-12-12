@@ -25,6 +25,7 @@ on:
       - 'patches/visibility-076.py'
       - 'patches/catalog-view-077.py'
       - 'patches/hardware-078.py'
+      - 'patches/versions-079.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -83,6 +84,8 @@ jobs:
           python "$env:GITHUB_WORKSPACE/patches/catalog-view-077.py" "$env:BUILD_ROOT"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python "$env:GITHUB_WORKSPACE/patches/hardware-078.py" "$env:BUILD_ROOT"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python "$env:GITHUB_WORKSPACE/patches/versions-079.py" "$env:BUILD_ROOT"
       - name: Install build dependencies
         shell: pwsh
         run: |
@@ -122,7 +125,7 @@ jobs:
         with:
           name: DriverFinderByFilonenko-Windows-x64
           path: artifact
-      - name: Publish v0.7.8 preview
+      - name: Publish v0.7.9 preview
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,12 +141,12 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksum = Join-Path (Get-Location) 'artifact/SHA256.txt'
           "$hash  DriverFinderByFilonenko.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
-          $tag = 'v0.7.8'
+          $tag = 'v0.7.9'
           gh release view $tag --repo $env:GH_REPO 2>$null
           if ($LASTEXITCODE -eq 0) {
             throw 'Release already exists; refusing to overwrite published files.'
           }
-          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.8 - Windows x64' --prerelease --notes 'Actual WinForms HWND supervision with bounded redraw recovery. Packaged Edge stability test must pass; native WebView2 test outcome is recorded separately. Backend remains alive during recovery. Isolated Edge app fallback if WebView2 fails. DriverPack browser verification is unavailable in the Edge fallback; Windows Update and local drivers remain available. Includes prior authenticated startup handshake. Native startup splash, progress and persistent startup log. Hardware search now prioritizes missing drivers and actual Windows hardware identifiers, including compact ACPI aliases; skips working Microsoft inbox system devices. Original main layout preserved; verification card distinguishes ordinary catalog pages from real Cloudflare challenges. Manual approval is preserved. Windows executable icon and version metadata embedded. Local backend startup smoke test required. WebView2 Runtime required. Unsigned preview; UAC, WebView2 GUI and actual driver installation on physical PCs require verification.'
+          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.9 - Windows x64' --prerelease --notes 'Actual WinForms HWND supervision with bounded redraw recovery. Packaged Edge stability test must pass; native WebView2 test outcome is recorded separately. Backend remains alive during recovery. Isolated Edge app fallback if WebView2 fails. DriverPack browser verification is unavailable in the Edge fallback; Windows Update and local drivers remain available. Includes prior authenticated startup handshake. Native startup splash, progress and persistent startup log. Hardware search now prioritizes missing drivers and actual Windows hardware identifiers, including compact ACPI aliases; skips working Microsoft inbox system devices. Installed and available versions plus per-device status; bounded read-only exact-INF inspection at scan time. Unverified packages are not labeled current or automatically queued. Original main layout preserved; verification card distinguishes ordinary catalog pages from real Cloudflare challenges. Manual approval is preserved. Windows executable icon and version metadata embedded. Local backend startup smoke test required. WebView2 Runtime required. Unsigned preview; UAC, WebView2 GUI and actual driver installation on physical PCs require verification.'
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
           gh release view $tag --repo $env:GH_REPO --json url,assets,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
