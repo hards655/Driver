@@ -57,8 +57,9 @@ def package_records(raw,hwid,target):
         # Explicit ID in each card, not the page heading alone.
         if hid.casefold()!=hwid.casefold():continue
         if not re.search(r'(?<!\w)'+re.escape(os_name)+r'(?![\w.])',systems,re.I):continue
-        inf=field(r'(?:File|Файл)\s*\*?\.inf')
-        if not re.fullmatch(r'[A-Z0-9_.-]+\.inf',inf,re.I):continue
+        inf_hit=re.search(r'(?:File|Файл)\s*\*?\.inf\s*:\s*([A-Z0-9_.-]+\.inf)\b',block,re.I)
+        if not inf_hit:continue
+        inf=inf_hit[1]
         section=field(r'Section|Раздел|Розділ')
         if target.endswith('-x64') and re.search(r'\.NT(?:x86|arm64)(?:\.|$)',section,re.I):continue
         if target.endswith('-x86') and re.search(r'\.NT(?:amd64|arm64)(?:\.|$)',section,re.I):continue
