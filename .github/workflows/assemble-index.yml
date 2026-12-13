@@ -1,0 +1,62 @@
+name: Assemble full DriverPack index and publish release asset
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'index/parts/**'
+      - 'index/assemble.py'
+      - '.github/workflows/assemble-index.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: driverpack-full-index-alpha6
+  cancel-in-progress: false
+jobs:
+  publish-index:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify all nine parts and assemble
+        id: assemble
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/DriverFinder_3.0_index.zip"
+          rc=0
+          python3 index/assemble.py index/parts "$output" || rc=$?
+          if [[ "$rc" == 3 ]]; then
+            echo "::notice::Upload all nine parts to index/parts; no asset published."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then exit 1; fi
+            exit 0
+          fi
+          if [[ "$rc" != 0 ]]; then exit "$rc"; fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Upload verified ZIP to existing Alpha 6 release
+        if: steps.assemble.outputs.ready == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=v3.0.0-alpha.6
+          name=DriverFinder_3.0_index.zip
+          hash=775e86ddcd6fdc9565f7c2e228925b1acbc352fcadbe02bd5bf530078a2d6ada
+          gh release view "$tag" --repo "$GH_REPO" --json assets > "$RUNNER_TEMP/release.json"
+          if jq -e --arg name "$name" '.assets | any(.name == $name)' "$RUNNER_TEMP/release.json" >/dev/null; then
+            mkdir -p "$RUNNER_TEMP/existing"
+            gh release download "$tag" --repo "$GH_REPO" --pattern "$name" --dir "$RUNNER_TEMP/existing"
+            printf '%s  %s\n' "$hash" "$RUNNER_TEMP/existing/$name" | sha256sum -c -
+            echo "Identical asset already exists; no overwrite."
+          else
+            gh release upload "$tag" "$RUNNER_TEMP/$name" --repo "$GH_REPO"
+          fi
+          gh release view "$tag" --repo "$GH_REPO" --json url,assets
