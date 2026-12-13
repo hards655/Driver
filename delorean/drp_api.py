@@ -54,7 +54,7 @@ def make_query(devices, target, build):
 def select(query):
     request = Request(ENDPOINT, data=json.dumps(query, separators=(',',':')).encode('utf-8'),
         method='POST', headers={'Content-Type':'application/json','Accept':'application/json',
-        'x-api-version':'1.1','User-Agent':'DriverFinder/0.7.24 (Delorean lookup)'})
+        'x-api-version':'1.1','User-Agent':'DriverFinder/0.7.25 (Delorean lookup)'})
     with build_opener(NoRedirect()).open(request, timeout=12) as response:
         raw=response.read(MAX_RESPONSE+1)
     if len(raw)>MAX_RESPONSE:

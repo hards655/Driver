@@ -1,4 +1,4 @@
-name: Build and release DriverFinder v0.7.24
+name: Build and release DriverFinder v0.7.25
 on:
   push:
     branches: [main]
@@ -25,7 +25,7 @@ on:
       - '.github/workflows/windows-single-exe.yml'
   workflow_dispatch:
 concurrency:
-  group: driverfinder-v0724-${{ github.ref }}
+  group: driverfinder-v0725-${{ github.ref }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -111,7 +111,7 @@ jobs:
         with:
           name: DriverFinderByFilonenko-Windows-x64
           path: artifact
-      - name: Publish v0.7.24 preview after tests
+      - name: Publish v0.7.25 preview after tests
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -127,10 +127,10 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksum = Join-Path (Get-Location) 'artifact/SHA256.txt'
           "$hash  DriverFinderByFilonenko_v2.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
-          $tag = 'v0.7.24'
+          $tag = 'v0.7.25'
           gh release view $tag --repo $env:GH_REPO 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite published files.' }
-          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v2 - v0.7.24 - Windows x64' --prerelease --notes 'Delorean JSON API lookup, up to 64 devices per request. Installed vs offered versions and preliminary update verdict are displayed before any package download. Scan does not download ZIP/CAB files; explicit verification and existing INF/CAT, Windows ranking and PnPUtil checks remain mandatory. Public catalog and Windows Update fallback. HTTPS only; no telemetry or server hooks. Unsigned preview: live API compatibility and physical hardware installation have not been certified.'
+          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v2 - v0.7.25 - Windows x64' --prerelease --notes 'Fix cached Intel/Realtek metadata-to-ZIP association and continue local results after HTTP 403/429 without new DriverPack requests. Optional independent Microsoft Catalog search up to 64 requests. Delorean JSON API lookup, up to 64 devices per request. Installed vs offered versions and preliminary update verdict are displayed before any package download. Scan does not download ZIP/CAB files; explicit verification and existing INF/CAT, Windows ranking and PnPUtil checks remain mandatory. Public catalog and Windows Update fallback. HTTPS only; no telemetry or server hooks. Unsigned preview: live API compatibility and physical hardware installation have not been certified.'
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
           gh release view $tag --repo $env:GH_REPO --json url,assets,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }

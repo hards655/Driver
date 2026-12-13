@@ -11,3 +11,7 @@ Scan compares reported and installed versions numerically using normalized vendo
 ## v0.7.24 branding
 
 Public product name: Driver finder by Filonenko v2. The executable, UI, native splash and Windows version metadata use the new name. The v0.7.23 Delorean lookup and metadata-first behavior are unchanged. New release tag v0.7.24 preserves the previous published release.
+
+## v0.7.25 regression fix
+
+The built-in public ZIP index previously removed its URL from metadata without adding the `zip` key required by metadata comparison. That discarded Intel/Realtek versions. The cache now binds each entry to its exact ZIP. A denied Delorean request stops new DriverPack requests but does not stop cached results or the separate Windows Update / optional Microsoft Catalog scan. The latter has a 64-request cap for eligible devices, retains throttling and stops on denial. Regression tests cover the reported 109-device scan with two cached candidates and a simulated 403. This cannot grant access to the external Delorean API; live access remains unconfirmed.

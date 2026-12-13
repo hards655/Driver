@@ -39,3 +39,34 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(row['status'],'current')
         self.assertFalse(row['canCheck'])
         self.assertFalse(row['allowed'])
+
+
+class RestrictedSourceTests(unittest.TestCase):
+    def test_real_seed_versions_and_no_new_remote_requests_after_403(self):
+        from urllib.error import HTTPError
+        gpu_id=r'PCI\VEN_8086&DEV_0412'
+        audio_id=r'HDAUDIO\FUNC_01&VEN_10EC&DEV_0892'
+        gpu=dict(D,Name='Intel HD Graphics 4600',Instance='gpu',Class='Display',Ids=[gpu_id],Version='20.19.15.4352',Provider='Intel Corporation')
+        audio=dict(D,Name='High Definition Audio Device',Instance='audio',Class='Media',Ids=[audio_id],Version='10.0.19041.1',Provider='Microsoft',Inf='hdaudio.inf')
+        devices=[gpu,audio]+[dict(D,Instance='nic'+str(i)) for i in range(107)]
+        server.STOP.clear()
+        server.change(error='')
+        with patch.object(catalog,'scan_devices',return_value=devices),patch.object(catalog,'default_os',return_value=OS),patch.object(server.offline,'build',return_value=({},0,0)),patch.object(server.drp_api,'lookup',side_effect=HTTPError('api',403,'Forbidden',{},None)),patch.object(catalog,'request',side_effect=AssertionError('must not request blocked DriverPack')),patch.object(server.engine,'ps',return_value={'rows':[]}),patch.object(server.driver_status.Probe,'files',side_effect=AssertionError('no download')),patch.object(server,'scan_microsoft_catalog') as ms:
+            server.scan(True,True,True)
+            ms.assert_called_once()
+        self.assertEqual(server.STATE['scanStatus'],'partial')
+        self.assertEqual(server.STATE['scanSkipped'],107)
+        self.assertEqual(server.STATE['scanDone'],2)
+        self.assertEqual(server.STATE['scanMatches'],2)
+        self.assertEqual(gpu['AvailableVersion'],'20.19.15.5171')
+        self.assertEqual(audio['AvailableVersion'],'6.0.9273.1')
+        self.assertEqual(gpu['DriverStatus'],'offered')
+        self.assertEqual(audio['DriverStatus'],'offered')
+        self.assertTrue(all(not r['allowed'] and r['canCheck'] for r in server.STATE['rows']))
+    def test_seed_metadata_is_bound_to_exact_zip(self):
+        cache=catalog.public_index(OS)
+        for (hwid,target),entry in catalog.PUBLIC_ZIPS.items():
+            if target!=OS:continue
+            page=catalog.catalog_url(hwid,target)
+            self.assertEqual(cache[('meta',page)]['zip'],entry['url'])
+            self.assertEqual(cache[page],[entry['url']])

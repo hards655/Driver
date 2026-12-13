@@ -86,18 +86,18 @@ replace('server.py',"                        r=compatible[0];key=secrets.token_h
                         if not d.get('AvailableVersion'):
                             mark_device(d,available=r['driverVersion'],source='Microsoft Catalog',note='Версія з каталогу; сумісність ще не підтверджено')""")
 replace('server.py',"' → варіанти каталогу','status':'review'","' → '+r['driverVersion']+' (каталог)','status':'review'")
-replace('DriverFinderByFilonenko.html','Версія 0.7.21 TURBO','Версія 0.7.24')
+replace('DriverFinderByFilonenko.html','Версія 0.7.21 TURBO','Версія 0.7.25')
 replace('DriverFinderByFilonenko.html',"current:'Актуальний у базі',outdated:","current:'Актуальний у базі',catalog_current:'Не новіший у каталозі',outdated:")
 replace('DriverFinderByFilonenko.html',"offered:'Оновлення запропоновано'","offered:'Кандидат на оновлення'")
 replace('DriverFinderByFilonenko.html',"function allCandidates(){return [...eligible(),...checkable()]}","function allCandidates(){return [...eligible(),...checkable().filter(r=>r.metadataVerdict!=='unknown')]}")
 replace('DriverFinderByFilonenko.html',"driverpack.io?'))return","driverpack.io та update.drp.su (до 64 пристроїв у запиті, без завантаження пакетів під час сканування)?'))return")
-replace('catalog.py','DriverFinder/0.7.22 (public driver lookup)','DriverFinder/0.7.24 (public driver lookup)')
+replace('catalog.py','DriverFinder/0.7.22 (public driver lookup)','DriverFinder/0.7.25 (public driver lookup)')
 import json
 p=root/'native/versioninfo.json'
 v=json.loads(p.read_text(encoding='utf-8'))
 for k in ('FileVersion','ProductVersion'):
-    v['FixedFileInfo'][k]['Patch']=24
-    v['StringFileInfo'][k]='0.7.24.0'
+    v['FixedFileInfo'][k]['Patch']=25
+    v['StringFileInfo'][k]='0.7.25.0'
 p.write_text(json.dumps(v,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
 
 # Public product branding; the Delorean protocol remains unchanged.
@@ -116,3 +116,39 @@ for k in ('FileDescription','ProductName'):
     v['StringFileInfo'][k]='Driver finder by Filonenko v2'
 v['StringFileInfo']['OriginalFilename']='DriverFinderByFilonenko_v2.exe'
 p.write_text(json.dumps(v,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
+
+# A seeded cache entry uses "url", unlike live page/API records. Bind the
+# metadata to the exact cached ZIP when creating the public index.
+replace('catalog.py',"cache[('meta',page)]={k:v for k,v in entry.items() if k!='url'}","cache[('meta',page)]=dict({k:v for k,v in entry.items() if k!='url'},zip=entry['url'])")
+# Restricted sources must not prevent independent sources or locally known
+# records from being processed; no further remote DriverPack calls after denial.
+replace('server.py','        api_results={}\n        api_restricted=None','        api_results={}\n        api_restricted=None\n        skipped=0')
+replace('server.py',"        if api_restricted:\n            def restricted_reader(url):","        if api_restricted:\n            blocked=True\n            errors+=1\n            def restricted_reader(url):")
+replace('server.py',"            return 0 if any(catalog.catalog_url(h,target) in cache for h in device_lookup_ids(d)) else 1","            return 0 if d.get('Instance') in api_results or any(catalog.catalog_url(h,target) in cache for h in device_lookup_ids(d)) else 1")
+replace('server.py',"lambda d:[] if inbox_device(d) or d.get('Instance') in api_results else device_lookup_ids(d),target,cache)","lambda d:[] if blocked or inbox_device(d) or d.get('Instance') in api_results else device_lookup_ids(d),target,cache)")
+replace('server.py',"                api_result=api_results.get(d.get('Instance'))\n                if api_result:","""                api_result=api_results.get(d.get('Instance'))
+                if blocked and not api_result:
+                    hwids=[h for h in hwids if target and catalog.catalog_url(h,target) in cache]
+                    if not hwids:
+                        skipped+=1
+                        mark_device(d,note='DriverPack недоступний; онлайн-версію не перевірено')
+                        continue
+                if api_result:""")
+replace('server.py',"                else:\n                    candidates,note=catalog.fetch_candidates(hwids,target,cache,page_reader=reader,on_lookup=lookup_progress,on_metadata=metadata_progress)","""                else:
+                    # Even after a denial, a previously saved ZIP can be used.
+                    # The reader cannot make any new requests in this state.
+                    def cache_only(url):
+                        raise catalog.BrowserUnavailable('DriverPack: доступ обмежено')
+                    candidates,note=catalog.fetch_candidates(hwids,target,cache,page_reader=cache_only if blocked else reader,on_lookup=lookup_progress,on_metadata=metadata_progress)""")
+replace('server.py',"            if blocked:\n                break\n            # Avoid repeatedly hitting an unavailable service.\n            if errors>=5 and errors==processed:blocked=True;break","            # Continue local inventory/cached results, never new requests.\n            if errors>=5 and errors>=processed:blocked=True")
+replace('server.py',"        log(f'DriverFinder: {processed} із {len(devices)} пристроїв; знайдено пакетів: {found}; готових кандидатів: {matches}; помилок: {errors}')","        log(f'DriverFinder: опрацьовано {processed} із {len(devices)}; пропущено через обмеження {skipped}; знайдено пакетів: {found}; кандидатів за метаданими: {matches}; помилок джерела: {errors}')")
+replace('server.py',"        change(scanStatus=status)\n        with LOCK:","        change(scanStatus=status,scanSkipped=skipped)\n        with LOCK:")
+replace('server.py',"scanErrors=0,scanStatus='idle' if use_dp","scanErrors=0,scanSkipped=0,scanStatus='idle' if use_dp")
+replace('server.py',"        log('DriverFinder: звичайні сторінки /ru/hwids/<ID> без параметра ОС; відбір за ОС у картці. HTTP 403/429 припиняє прямі запити.')","        log('DriverFinder: Delorean /api/select (до 64 пристроїв), публічний каталог та збережені ZIP. HTTP 403/429 припиняє нові запити до DriverPack.')")
+# Expand the explicitly enabled independent Microsoft Catalog search. It
+# still stops on 403/429 and maintains the existing delay and deduplication.
+replace('server.py',"    cache={};budget=12;blocked=False","    cache={};limit=64;budget=limit;blocked=False")
+replace('server.py',"максимум 12 запитів","максимум 64 запити")
+replace('server.py',"{12-budget} запитів","{limit-budget} запитів")
+replace('server.py',"d.get('DriverStatus') not in ('unknown','missing'),lookup_order(d)","d.get('DriverStatus') not in ('unknown','missing'),lookup_order(d)")
+replace('server.py',"    jobs=[(d,mscatalog.device_ids(d)) for d in devices if not inbox_device(d) and d.get('DriverStatus') not in ('system','current','outdated')]","    jobs=[(d,mscatalog.device_ids(d)) for d in devices if not inbox_device(d) and d.get('DriverStatus') not in ('system','current','outdated') and (d.get('Code')==28 or engine.dp_update_allowed(d)) and not engine.RISK.search(d.get('Name') or '')]")
