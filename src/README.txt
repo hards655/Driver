@@ -1,4 +1,9 @@
-DRIVER FINDER BY FILONENKO — SINGLE EXE BUILD KIT (v0.6)
+DRIVER FINDER BY FILONENKO V2 — 0.7.26
+
+See ../README.md for source, build instructions and search policy.
+Build from this directory with Build-Single-EXE.cmd or python build.py.
+Output: dist\Driver finder by Filonenko v2.exe
+
 =====================================================
 Це комплект для збірки, а не готовий EXE. Готова програма має
 збиратися під Windows x64. У комплекті немає тестового EXE чи заглушок.
@@ -7,7 +12,7 @@ DRIVER FINDER BY FILONENKO — SINGLE EXE BUILD KIT (v0.6)
 SHA-256 41c8e839650af0fbc3de002612ba412409125ef916f2f80da34948fdebf5c4be
 
 Результат успішної збірки — один файл:
-  dist\Driver finder by Filonenko.exe
+  dist\Driver finder by Filonenko v2.exe
 На ПК користувача не потрібні встановлені Python, Go або додаткові
 файли програми. Python runtime, бібліотеки, HTML, іконка та PowerShell
 скрипт вбудовуються в EXE. Потрібні Windows 10/11 x64, WebView2 Runtime

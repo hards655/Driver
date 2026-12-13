@@ -57,17 +57,18 @@ class MicrosoftLookup:
             if rows is None:continue
             all_rows.extend(rows)
             compatible=[r for r in rows if mscatalog.os_supported(r.get('products'),target)]
+            per_alias=0
             for row in compatible:
                 guid=row['id']
                 if guid in seen:continue
-                if self.stop() or self.blocked or inspected>=8:break
-                seen.add(guid);inspected+=1
+                if self.stop() or self.blocked or inspected>=12 or per_alias>=4:break
+                seen.add(guid);inspected+=1;per_alias+=1
                 meta=self._get(guid,self.detail_cache,'details',mscatalog.details)
                 if not meta or mscatalog.preflight(d,meta,target):continue
                 verdict,note=metadata_compare.verdict(d,meta)
                 options.append((row,meta,verdict,note))
-            # Once an exact candidate is found, avoid more alias requests.
-            if options or inspected>=8:break
+            # An older or wrong-vendor candidate does not end alias search.
+            if any(x[2] in ('newer','missing','vendor') for x in options) or inspected>=12:break
         result['rows']=list({r['id']:r for r in all_rows}.values())
         if options:
             # Same-vendor newer packages first. For generic Microsoft drivers
