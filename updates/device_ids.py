@@ -18,7 +18,8 @@ def read_devices():
     instance_id = bind('SetupDiGetDeviceInstanceIdW', w.BOOL, ptr, ptr, w.LPWSTR, w.DWORD, ptr)
     prop = bind('SetupDiGetDeviceRegistryPropertyW', w.BOOL, ptr, ptr, w.DWORD, ptr, ptr, w.DWORD, ptr)
     destroy = bind('SetupDiDestroyDeviceInfoList', w.BOOL, ptr)
-    handle = get_set(None, None, None, 0x12)  # DIGCF_PRESENT | DIGCF_ALLCLASSES
+    present, all_classes = 0x02, 0x04
+    handle = get_set(None, None, None, present | all_classes)
     if handle == ptr(-1).value:
         raise c.WinError(c.get_last_error())
 

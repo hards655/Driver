@@ -139,6 +139,26 @@ def active_inf_matches(device, candidate, target_version, windows_dir):
     except OSError:
         return False
 
+def install_inf_quiet(path):
+    from ctypes import wintypes
+    setup = ctypes.WinDLL('setupapi', use_last_error=True)
+    newdev = ctypes.WinDLL('newdev', use_last_error=True)
+    quiet = setup.SetupSetNonInteractiveMode
+    quiet.argtypes = [wintypes.BOOL]
+    quiet.restype = wintypes.BOOL
+    install = newdev.DiInstallDriverW
+    install.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.BOOL)]
+    install.restype = wintypes.BOOL
+    reboot = wintypes.BOOL()
+    previous = quiet(True)
+    try:
+        # Zero flags preserve Windows driver ranking. Capture reboot requests for the queue.
+        if not install(None, str(path.resolve()), 0, ctypes.byref(reboot)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return bool(reboot.value)
+    finally:
+        quiet(previous)
+
 def install_dp(row,emit):
     # Re-scan so we never use a third-party archive on a device already fixed by WUA.
     device=next((d for d in catalog.scan_devices() if d.get('Instance')==row['instance']),None)
@@ -197,12 +217,9 @@ def install_dp(row,emit):
             if row.get('source')=='local' and not offline.regular(cat): return {'outcome':'skip','message':'Неприпустиме посилання CAT'}
             sig=ps('signature','-FilePath',cat)
             if not sig.get('ok'): return {'outcome':'skip','message':'Недійсний або неперевірений цифровий підпис CAT'}
-        emit('Встановлення через PnPUtil',None)
-        exe=Path(os.environ['SystemRoot'])/'System32/pnputil.exe'
-        proc=subprocess.run([str(exe),'/add-driver',str(p),'/install'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
-        if proc.returncode not in (0,3010): return {'outcome':'error','message':f'PnPUtil: код {proc.returncode}'}
-        # Exit code 0 can mean staged but not selected. Confirm device state, not merely command success.
-        if proc.returncode==3010: return {'outcome':'skip','reboot':True,'message':'Пакет додано; перевірка після перезавантаження'}
+        emit('Тихе встановлення перевіреного INF', None)
+        if install_inf_quiet(p):
+            return {'outcome':'skip','reboot':True,'message':'Пакет додано; перевірка після перезавантаження'}
         installed=None
         for _ in range(4):
             time.sleep(2)
