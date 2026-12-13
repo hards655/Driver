@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import engine,catalog,offline,browserflow,driver_status
 import tempfile
 import turbo as turbo_scan
-import mscatalog,cabpackage,drp_api,metadata_compare,online_catalog
+import mscatalog,cabpackage,drp_api,metadata_compare,online_catalog,dp_index
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 ROOT=Path(__file__).resolve().parent; TOKEN=secrets.token_urlsafe(32); LOCK=threading.RLock(); STOP=threading.Event()
@@ -191,11 +191,16 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
         target=catalog.default_os();cache=catalog.public_index(target);matches=errors=0;processed=0;blocked=False
         reader=prefetch.read if prefetch else None
         api_results={}
+        index_results={}
+        try:
+            index_results=dp_index.lookup([d for d in devices if not inbox_device(d)],target,STOP.is_set)
+            if index_results:log(f'DriverPack SQLite: {len(index_results)} збігів без завантаження')
+        except Exception as e:log('DriverPack SQLite: '+str(e)[:200])
         api_restricted=None
         skipped=0
         if target and not STOP.is_set():
             try:
-                api_results=drp_api.lookup([d for d in devices if not inbox_device(d)],target)
+                api_results=drp_api.lookup([d for d in devices if not inbox_device(d) and d.get('Instance') not in index_results],target)
                 if api_results:log(f'DriverPack Delorean API: {len(api_results)} ZIP; INF/CAT verification required')
             except HTTPError as e:
                 log(f'DriverPack Delorean API: HTTP {e.code}')
@@ -227,6 +232,18 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
             hwids=device_lookup_ids(d)
             if inbox_device(d):
                 log(f'{name}: вбудований системний драйвер Windows; пошук у зовнішньому каталозі не потрібен')
+            elif d.get('Instance') in index_results:
+                meta=index_results[d['Instance']]
+                verdict,note=metadata_compare.verdict(d,meta)
+                status={'newer':'offered','missing':'missing','vendor':'offered','not_newer':'catalog_current'}.get(verdict,initial_status(d))
+                mark_device(d,status,meta['version'],'DriverPack SQLite',note)
+                key=secrets.token_hex(8)
+                publish({'key':key,'source':'DriverFinder','name':name,'provider':meta['provider'],'hwid':meta['hwid'],
+                         'version':str(d.get('Version') or '—')+' → '+meta['version'],
+                         'catalogMetadata':meta,'metadataVerdict':verdict,'status':'current' if verdict=='not_newer' else 'review',
+                         'message':note+' · '+meta['pack']+' · торрент-завантаження ще не підключено',
+                         'allowed':False,'canCheck':False},{'source':'catalog-only'})
+                if verdict in ('newer','missing','vendor'):matches+=1
             elif not hwids:
                 log(f'{name}: немає підтримуваного Hardware ID')
             else:
