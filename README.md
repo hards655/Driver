@@ -22,3 +22,7 @@ See [the index guide](src/DRIVERPACK_INDEX.md). Publish the supplied compact ind
 ## Alpha.4
 
 DriverPack ZIP.torrent first, HTTPS ZIP fallback, exact 7z torrent as last resort when indexed. Same verification and quiet installation guards. GitHub index still needs its pinned asset at `index/driver-index-26082.dfi`. Live peer availability and physical hardware remain unverified.
+
+## Alpha.5
+
+The desktop searches the GitHub index directly, without DriverPack Delorean API, public catalog or local driver folder lookup. Microsoft sources remain independent. DriverPack download servers are only contacted after user confirmation. The pinned index file must be present on `main`.

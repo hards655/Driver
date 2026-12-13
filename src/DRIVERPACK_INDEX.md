@@ -1,7 +1,11 @@
-# DriverPack — 3.0.0-alpha.4
+# DriverPack — 3.0.0-alpha.5
 
 No local SQLite is required. The application fetches a compact 12,492,678-byte index from raw.githubusercontent.com/hards655/Driver/main/index/driver-index-26082.dfi into RAM, validates SHA256 49f12fb6df737592fc79788aeb19e79a9df0d7f97f14032ebf3505a9675b2d53, and searches the selected hardware ID shards. Publish the separately generated asset at exactly that path in the repository before use. The database is never written on the end-user PC. Microsoft Catalog and Windows Update remain independent.
 
 BitTorrent mode: choose DriverPack and BitTorrent, scan, then explicitly approve check/update. The program first requests the exact driver ZIP URL plus `.torrent` (one ZIP only), downloads it using SHA256-pinned aria2 1.37.0, or falls back to the same HTTPS ZIP if the torrent transport fails. If both small-package transports are unavailable and indexed 7z metadata exists, it selects only the exact DP_*.7z in official torrent metadata (no full collection download). The ZIP or selected 7z directory must contain the exact INF. The program checks Windows ranking/version/CAT and installs quietly using PnPUtil after consent and restore-point safeguards. Fallback stops on HTTP 403/429, cancellation, batch-budget exhaustion or archive/INF rejection. No DriverPack setup EXE, no forced signature bypass or automatic restart. Downloaded driver files are temporary; installation reuses the checked package. A single archive may be up to 2 GiB; batch limit is 768 MiB, so larger candidates must be checked individually. P2P peers can see your IP and upload can occur during download; no seeding after completion.
 
 If official torrent metadata is unavailable, DF_DRIVERPACK_TORRENT can point to an independently obtained official .torrent file. The pack filename/version must match exactly. No torrent peers or live metadata are guaranteed; use Microsoft Catalog/Windows Update or uncheck BitTorrent for HTTPS mode. Real hardware installation must be tested.
+
+## Desktop scan routing
+
+The desktop always uses the GitHub index as the only DriverPack metadata source. No Delorean API calls, public DriverPack catalog requests or local INF scan during this mode. If the index cannot be retrieved or its SHA256 fails, the source is marked partial; Microsoft Catalog (if selected) and Windows Update continue. Download endpoints are contacted only on explicit verification/update and still may return 403/429. The index must exist at the exact main-branch path.

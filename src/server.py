@@ -170,6 +170,67 @@ def auto_verify():
     log(f'Автоматична перевірка: готових оновлень {ready}; актуальних {current}')
     change(phase='Сканування зупинено' if STOP.is_set() else 'Сканування завершено',percent=100,detail=None)
 
+def scan_github(devices,torrent):
+    """Production DriverPack search: GitHub index only, no Delorean or web catalog.
+    Windows Update and Microsoft Catalog run independently in the caller.
+    Download transport is deferred until explicit package verification.
+    """
+    change(finderMode='github',scanStatus='running',scanDone=0,scanMatches=0,scanErrors=0,
+           phase='GitHub · отримання індексу в RAM',percent=None)
+    target=catalog.default_os()
+    eligible=[d for d in devices if not inbox_device(d) and engine.ids(d)]
+    if not target:
+        change(scanStatus='partial',scanErrors=1,error='GitHub: непідтримувана версія Windows')
+        return
+    try:
+        results=dp_index.lookup(eligible,target,STOP.is_set)
+    except Exception as e:
+        if STOP.is_set():
+            change(scanStatus='stopped')
+            return
+        note='GitHub: індекс недоступний або не пройшов перевірку: '+str(e)[:250]
+        log(note)
+        change(scanStatus='partial',scanErrors=1,error=note)
+        return
+    log(f'GitHub: {len(results)} збігів; база лише в RAM; запити до каталогу DriverPack не виконуються')
+    matches=found=processed=0
+    for d in sorted(devices,key=lookup_order):
+        if STOP.is_set():break
+        name=d.get('Name') or 'Невідомий пристрій'
+        meta=results.get(d.get('Instance')) if not inbox_device(d) else None
+        if meta:
+            verdict,note=metadata_compare.verdict(d,meta)
+            url=meta.get('zip') or ''
+            zip_ok=bool(url and catalog.allowed(url,True))
+            pack_ok=bool(torrent and meta.get('pack') and meta.get('directory'))
+            can_check=bool((zip_ok or pack_ok) and d.get('Instance')
+                and (d.get('Code')==28 or engine.dp_update_allowed(d))
+                and not engine.RISK.search(name) and verdict!='not_newer')
+            status={'newer':'offered','missing':'missing','vendor':'offered','not_newer':'catalog_current'}.get(verdict,initial_status(d))
+            mark_device(d,status,meta['version'],'GitHub index',note)
+            key=secrets.token_hex(8)
+            message=note+' · '+meta['pack']+' · '+(
+                'ZIP torrent → HTTPS ZIP → вибраний 7z; INF/CAT ще не перевірено' if torrent else
+                'ZIP за індексом; INF/CAT ще не перевірено' if zip_ok else 'Прямий ZIP не визначено')
+            publish({'key':key,'source':'DriverFinder','name':name,'provider':meta['provider'],'hwid':meta['hwid'],
+                     'version':str(d.get('Version') or '—')+' → '+meta['version'],
+                     'catalogMetadata':meta,'metadataVerdict':verdict,'status':'current' if verdict=='not_newer' else 'review',
+                     'message':message,'transport':'torrent' if torrent else 'https',
+                     'directZip':url if zip_ok else '','allowed':False,'canCheck':can_check},
+                    {'source':'torrent' if torrent else 'dp','instance':d['Instance'],'url':url,
+                     'catalog_version':meta['version'],'catalog_inf':meta['inf'],'torrent_meta':meta}
+                    if can_check else {'source':'catalog-only'})
+            if verdict in ('newer','missing','vendor'):matches+=1
+            if can_check:found+=1
+        elif not inbox_device(d):
+            mark_device(d,note='GitHub: збіг у цьому індексі не знайдено; інші джерела перевіряються окремо',source='GitHub index')
+        processed+=1
+        change(scanDone=processed,scanMatches=matches,phase=f'GitHub · {processed} із {len(devices)} пристроїв',
+               percent=round(100*processed/max(1,len(devices))))
+    change(scanStatus='stopped' if STOP.is_set() else 'complete',scanSkipped=0)
+    log(f'GitHub: опрацьовано {processed} із {len(devices)}; кандидатів {matches}; на перевірку {found}')
+
+
 def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None,remote_index=False,torrent=False):
     change(phase='Визначення обладнання',percent=None,rows=[],devices=[],scanned=False,restore='Не створено',reboot=False,done=0,total=0,scanDone=0,scanTotal=0,scanMatches=0,scanErrors=0,scanSkipped=0,msStatus='idle',msDone=0,msTotal=0,msMatches=0,scanStatus='idle' if use_dp else 'disabled',wuCount=None,finderMode='');PRIVATE.clear()
     devices=catalog.scan_devices()
@@ -179,26 +240,24 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None,remote_index=Fals
     change(devices=devices,scanTotal=len(devices),turbo=bool(prefetch)); log(f'Windows: {len(devices)} пристроїв')
     wu_future=wu_pool.submit(engine.ps,'scan') if wu_pool and not STOP.is_set() else None
     if wu_future:log('TURBO: Windows Update запущено паралельно з пошуком')
+    if use_dp and remote_index and not STOP.is_set():
+        scan_github(devices,torrent)
+    # Legacy/local lookup is available only to explicit internal callers; the
+    # desktop scan endpoint always selects the GitHub-only search above.
     local_count=0
-    if use_dp and not STOP.is_set():
+    if use_dp and not remote_index and not STOP.is_set():
         change(phase='DriverFinder · перевірка локальної бази',percent=None)
         index,local_count,issues=offline.build(devices,STOP.is_set,lambda n:change(phase=f'DriverFinder · індексація {n} INF',percent=None))
         if local_count and not STOP.is_set():
             log(f'DriverFinder: локальна база, {local_count} INF; зовнішній каталог не потрібен')
             scan_local(devices,index,issues)
     local_ready={r.get('instance') for r in PRIVATE.values() if r.get('source')=='local'}
-    if use_dp and not STOP.is_set() and len(local_ready)<len([d for d in devices if not inbox_device(d)]):
+    if use_dp and not remote_index and not STOP.is_set() and len(local_ready)<len([d for d in devices if not inbox_device(d)]):
         change(finderMode='online')
         target=catalog.default_os();cache=catalog.public_index(target);matches=errors=0;processed=0;blocked=False
         reader=prefetch.read if prefetch else None
         api_results={}
         index_results={}
-        try:
-            if remote_index:
-                change(phase='GitHub · завантаження компактного індексу в RAM',percent=None)
-                index_results=dp_index.lookup([d for d in devices if not inbox_device(d) and d.get('Instance') not in local_ready],target,STOP.is_set)
-                log(f'GitHub index: {len(index_results)} збігів; файлу бази на диску немає')
-        except Exception as e:log('GitHub index недоступний: '+str(e)[:200])
         api_restricted=None
         skipped=0
         if target and not STOP.is_set():

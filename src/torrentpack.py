@@ -118,7 +118,7 @@ class Redirect(HTTPRedirectHandler):
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
 def get(url,hosts,limit,stop):
-    request=Request(url,headers={'User-Agent':'DriverFinder/3.0-alpha.4','Accept-Encoding':'identity'})
+    request=Request(url,headers={'User-Agent':'DriverFinder/3.0-alpha.5','Accept-Encoding':'identity'})
     data=bytearray()
     with build_opener(Redirect(hosts)).open(request,timeout=15) as r:
         while True:
