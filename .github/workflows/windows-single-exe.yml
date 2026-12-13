@@ -1,4 +1,4 @@
-name: Build Windows single EXE
+name: Build and release DriverFinder v0.7.23
 on:
   push:
     branches: [main]
@@ -24,6 +24,9 @@ on:
       - 'delorean/**'
       - '.github/workflows/windows-single-exe.yml'
   workflow_dispatch:
+concurrency:
+  group: driverfinder-v0723-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -66,6 +69,8 @@ jobs:
           $overlay = Join-Path $env:GITHUB_WORKSPACE 'delorean'
           Copy-Item (Join-Path $overlay 'drp_api.py') $env:BUILD_ROOT
           Copy-Item (Join-Path $overlay 'test_drp_api.py') $env:BUILD_ROOT
+          Copy-Item (Join-Path $overlay 'metadata_compare.py') $env:BUILD_ROOT
+          Copy-Item (Join-Path $overlay 'test_metadata_compare.py') $env:BUILD_ROOT
           python (Join-Path $overlay 'apply.py') $env:BUILD_ROOT
       - name: Install build dependencies
         shell: pwsh
@@ -94,3 +99,38 @@ jobs:
           name: DriverFinderByFilonenko-Windows-x64
           path: artifact/Driver finder by Filonenko.exe
           if-no-files-found: error
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DriverFinderByFilonenko-Windows-x64
+          path: artifact
+      - name: Publish v0.7.23 preview after tests
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path (Get-Location) 'artifact/Driver finder by Filonenko.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Executable missing' }
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          if ($bytes.Length -lt 1024 -or $bytes[0] -ne 77 -or $bytes[1] -ne 90) { throw 'Invalid Windows executable' }
+          $asset = Join-Path (Get-Location) 'artifact/DriverFinderByFilonenko.exe'
+          Copy-Item -LiteralPath $exe -Destination $asset
+          $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksum = Join-Path (Get-Location) 'artifact/SHA256.txt'
+          "$hash  DriverFinderByFilonenko.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
+          $tag = 'v0.7.23'
+          gh release view $tag --repo $env:GH_REPO 2>$null
+          if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite published files.' }
+          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.23 Delorean - Windows x64' --prerelease --notes 'Delorean JSON API lookup, up to 64 devices per request. Installed vs offered versions and preliminary update verdict are displayed before any package download. Scan does not download ZIP/CAB files; explicit verification and existing INF/CAT, Windows ranking and PnPUtil checks remain mandatory. Public catalog and Windows Update fallback. HTTPS only; no telemetry or server hooks. Unsigned preview: live API compatibility and physical hardware installation have not been certified.'
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
+          gh release view $tag --repo $env:GH_REPO --json url,assets,isPrerelease
+          if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }

@@ -52,3 +52,14 @@ class DeloreanTests(unittest.TestCase):
     def test_paths(self):
         for link in ('//evil.example/a.zip','/%2e%2e/a.zip','/a.exe','/a.zip?x=1','/a%5cb.zip'):
             self.assertIsNone(drp_api.package_url(link))
+
+    def test_batch_64_64_2(self):
+        from types import SimpleNamespace
+        rows=[dict(DEV,Instance=str(i)) for i in range(130)]
+        sizes=[]
+        def select(query):
+            sizes.append(len(query['devices']))
+            return [{'deviceId':d['deviceId'],'drivers':[]} for d in query['devices']]
+        with patch.object(drp_api.sys,'platform','win32'),patch.object(drp_api.sys,'getwindowsversion',return_value=SimpleNamespace(build=19045),create=True),patch.object(drp_api,'select',side_effect=select):
+            self.assertEqual(drp_api.lookup(rows,TARGET),{})
+        self.assertEqual(sizes,[64,64,2])

@@ -11,6 +11,7 @@ import catalog
 ENDPOINT = 'https://update.drp.su/api/select'
 CDN = 'https://dl.driverpack.io/driverpacks/repack'
 MAX_RESPONSE = 8 * 1024 * 1024
+BATCH_SIZE = 64
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -53,7 +54,7 @@ def make_query(devices, target, build):
 def select(query):
     request = Request(ENDPOINT, data=json.dumps(query, separators=(',',':')).encode('utf-8'),
         method='POST', headers={'Content-Type':'application/json','Accept':'application/json',
-        'x-api-version':'1.1','User-Agent':'DriverFinder/0.7.22 (Delorean lookup)'})
+        'x-api-version':'1.1','User-Agent':'DriverFinder/0.7.23 (Delorean lookup)'})
     with build_opener(NoRedirect()).open(request, timeout=12) as response:
         raw=response.read(MAX_RESPONSE+1)
     if len(raw)>MAX_RESPONSE:
@@ -112,8 +113,8 @@ def lookup(devices, target):
     # Only real scan rows; no private machine identifiers or telemetry.
     rows=[d for d in devices if 'ClassGuid' in d and d.get('Instance') and hardware_ids(d)]
     result={}
-    for i in range(0,len(rows),64):
-        batch=rows[i:i+64]
+    for i in range(0,len(rows),BATCH_SIZE):
+        batch=rows[i:i+BATCH_SIZE]
         query=make_query(batch,target,sys.getwindowsversion().build)
         result.update(candidates(query,select(query),batch,target))
     return result
