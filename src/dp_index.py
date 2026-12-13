@@ -43,8 +43,8 @@ def lookup(devices,target,stop=lambda:False,path=None,build=None):
     if target not in ('windows-10-x64','windows-11-x64'):return {}
     if build is None:build=sys.getwindowsversion().build
     if path is None:
-        import remote_index
-        return remote_index.lookup(devices,target,build,stop)
+        import full_index
+        return full_index.lookup(devices,target,build,stop)
     path=Path(path)
     if not path.is_file():return {}
     result={}

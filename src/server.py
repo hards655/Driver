@@ -176,9 +176,11 @@ def scan_github(devices,torrent):
     Download transport is deferred until explicit package verification.
     """
     change(finderMode='github',scanStatus='running',scanDone=0,scanMatches=0,scanErrors=0,
-           phase='GitHub · отримання індексу в RAM',percent=None)
+           phase='GitHub Releases · завантаження повної бази 195 МіБ у RAM',percent=None)
     target=catalog.default_os()
-    eligible=[d for d in devices if not inbox_device(d) and engine.ids(d)]
+    from full_index import search_ids
+    eligible=[d for d in devices if not inbox_device(d) and search_ids(d)]
+    log(f'GitHub Releases: повна база 26082; для пошуку {len(eligible)} з {len(devices)} пристроїв; завантаження 195 МіБ у RAM')
     if not target:
         change(scanStatus='partial',scanErrors=1,error='GitHub: непідтримувана версія Windows')
         return
@@ -192,7 +194,7 @@ def scan_github(devices,torrent):
         log(note)
         change(scanStatus='partial',scanErrors=1,error=note)
         return
-    log(f'GitHub: {len(results)} збігів; база лише в RAM; запити до каталогу DriverPack не виконуються')
+    log(f'GitHub Releases: {len(results)} збігів з {len(eligible)} пристроїв; повна база у RAM; пакетів-кандидатів {sum(m.get("candidate_count",1) for m in results.values())}')
     matches=found=processed=0
     for d in sorted(devices,key=lookup_order):
         if STOP.is_set():break
@@ -200,10 +202,14 @@ def scan_github(devices,torrent):
         meta=results.get(d.get('Instance')) if not inbox_device(d) else None
         if meta:
             verdict,note=metadata_compare.verdict(d,meta)
+            if meta.get('restricted'):
+                verdict,note='unknown','Збіг є, але пакет має обмеження/залежності або непідтверджений підпис; автоматична перевірка заборонена'
+            if 'candidate_count' in meta:
+                note+=f' · пакетів: {meta["candidate_count"]}; без обмежень: {meta["safe_candidate_count"]}; ID: {meta["matched_ids_count"]}'
             url=meta.get('zip') or ''
             zip_ok=bool(url and catalog.allowed(url,True))
             pack_ok=bool(torrent and meta.get('pack') and meta.get('directory'))
-            can_check=bool((zip_ok or pack_ok) and d.get('Instance')
+            can_check=bool(not meta.get('restricted') and (zip_ok or pack_ok) and d.get('Instance')
                 and (d.get('Code')==28 or engine.dp_update_allowed(d))
                 and not engine.RISK.search(name) and verdict!='not_newer')
             status={'newer':'offered','missing':'missing','vendor':'offered','not_newer':'catalog_current'}.get(verdict,initial_status(d))
@@ -227,7 +233,7 @@ def scan_github(devices,torrent):
         processed+=1
         change(scanDone=processed,scanMatches=matches,phase=f'GitHub · {processed} із {len(devices)} пристроїв',
                percent=round(100*processed/max(1,len(devices))))
-    change(scanStatus='stopped' if STOP.is_set() else 'complete',scanSkipped=0)
+    change(scanStatus='stopped' if STOP.is_set() else 'complete',scanSkipped=len(devices)-len(eligible))
     log(f'GitHub: опрацьовано {processed} із {len(devices)}; кандидатів {matches}; на перевірку {found}')
 
 

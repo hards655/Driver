@@ -21,7 +21,7 @@ See [the index guide](src/DRIVERPACK_INDEX.md). Publish the supplied compact ind
 
 ## Alpha.4
 
-DriverPack ZIP.torrent first, HTTPS ZIP fallback, exact 7z torrent as last resort when indexed. Same verification and quiet installation guards. GitHub index still needs its pinned asset at `index/driver-index-26082.dfi`. Live peer availability and physical hardware remain unverified.
+DriverPack ZIP.torrent first, HTTPS ZIP fallback, exact 7z torrent as last resort when indexed. Same verification and quiet installation guards. Alpha 6 uses the full pinned SQLite ZIP from GitHub Releases. Upload `DriverFinder_3.0_index.zip` to release `v3.0.0-alpha.6` (204,378,103 bytes, SHA256 `775e86ddcd6fdc9565f7c2e228925b1acbc352fcadbe02bd5bf530078a2d6ada`). The database stays in RAM; allow over 1.5 GiB peak. A missing asset marks DriverPack lookup partial. Live peer availability and physical hardware remain unverified.
 
 ## Alpha.5
 
