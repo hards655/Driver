@@ -40,9 +40,13 @@ def repack_url(pack,directory):
     return 'https://dl.driverpack.io/driverpacks/repack/'+quote('/'.join([m[1],*parts,filename]),safe='/-._~()')
 
 def lookup(devices,target,stop=lambda:False,path=None,build=None):
-    path=Path(path or database())
-    if not path.is_file() or target not in ('windows-10-x64','windows-11-x64'):return {}
+    if target not in ('windows-10-x64','windows-11-x64'):return {}
     if build is None:build=sys.getwindowsversion().build
+    if path is None:
+        import remote_index
+        return remote_index.lookup(devices,target,build,stop)
+    path=Path(path)
+    if not path.is_file():return {}
     result={}
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
         db.execute('PRAGMA query_only=ON')

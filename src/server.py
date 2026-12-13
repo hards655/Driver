@@ -134,14 +134,14 @@ def device_lookup_ids(d):
         r'(?:PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})(?:&[A-Z0-9_]+)*',i,re.I)]
     return catalog.lookup_ids(ids+extra)
 
-def scan(use_dp,turbo=False,ms=False):
+def scan(use_dp,turbo=False,ms=False,remote_index=False,torrent=False):
     # Inventory and online metadata only. Explicit verification/install downloads packages.
     with tempfile.TemporaryDirectory(prefix='driverfinder-versions-',ignore_cleanup_errors=True) as directory:
         probe=driver_status.Probe(directory,STOP.is_set,lambda n:change(detail=n))
         if turbo:
             with turbo_scan.Prefetch(STOP.is_set) as prefetch, ThreadPoolExecutor(max_workers=1,thread_name_prefix='windows-update') as pool:
-                scan_with_versions(use_dp,probe,prefetch,pool)
-        else:scan_with_versions(use_dp,probe)
+                scan_with_versions(use_dp,probe,prefetch,pool,remote_index,torrent)
+        else:scan_with_versions(use_dp,probe,remote_index=remote_index,torrent=torrent)
     if ms and not STOP.is_set():
         scan_microsoft_catalog()
     if not STOP.is_set():
@@ -155,7 +155,7 @@ def auto_verify():
     with LOCK:
         by_instance={d.get('Instance'):d for d in STATE['devices']}
         rows=[r for r in STATE['rows'] if r.get('canCheck') and r['status']=='review'
-              and PRIVATE.get(r['key'],{}).get('source') in ('dp','mscab')]
+              and PRIVATE.get(r['key'],{}).get('source') in ('dp','mscab','torrent')]
     if not rows:return
     def order(r):
         d=by_instance.get(PRIVATE[r['key']].get('instance')) or {}
@@ -170,7 +170,7 @@ def auto_verify():
     log(f'Автоматична перевірка: готових оновлень {ready}; актуальних {current}')
     change(phase='Сканування зупинено' if STOP.is_set() else 'Сканування завершено',percent=100,detail=None)
 
-def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
+def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None,remote_index=False,torrent=False):
     change(phase='Визначення обладнання',percent=None,rows=[],devices=[],scanned=False,restore='Не створено',reboot=False,done=0,total=0,scanDone=0,scanTotal=0,scanMatches=0,scanErrors=0,scanSkipped=0,msStatus='idle',msDone=0,msTotal=0,msMatches=0,scanStatus='idle' if use_dp else 'disabled',wuCount=None,finderMode='');PRIVATE.clear()
     devices=catalog.scan_devices()
     for d in devices:
@@ -194,9 +194,11 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
         api_results={}
         index_results={}
         try:
-            index_results=dp_index.lookup([d for d in devices if not inbox_device(d) and d.get('Instance') not in local_ready],target,STOP.is_set)
-            if index_results:log(f'DriverPack SQLite: {len(index_results)} збігів без завантаження')
-        except Exception as e:log('DriverPack SQLite: '+str(e)[:200])
+            if remote_index:
+                change(phase='GitHub · завантаження компактного індексу в RAM',percent=None)
+                index_results=dp_index.lookup([d for d in devices if not inbox_device(d) and d.get('Instance') not in local_ready],target,STOP.is_set)
+                log(f'GitHub index: {len(index_results)} збігів; файлу бази на диску немає')
+        except Exception as e:log('GitHub index недоступний: '+str(e)[:200])
         api_restricted=None
         skipped=0
         if target and not STOP.is_set():
@@ -237,28 +239,29 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
                 verdict,note=metadata_compare.verdict(d,meta)
                 url=meta.get('zip') or ''
                 api=api_results.get(d.get('Instance'))
-                same_url=bool(api and api[0] and api[0][0][2]==url)
-                indexed_actionable=bool(url and catalog.allowed(url,True) and d.get('Instance')
+                same_url=bool(not torrent and api and api[0] and api[0][0][2]==url)
+                indexed_actionable=bool(((torrent and meta.get('pack') and meta.get('directory')) or (url and catalog.allowed(url,True))) and d.get('Instance')
                     and (d.get('Code')==28 or engine.dp_update_allowed(d))
                     and not engine.RISK.search(name) and verdict!='not_newer')
                 if not same_url:
                     status={'newer':'offered','missing':'missing','vendor':'offered','not_newer':'catalog_current'}.get(verdict,initial_status(d))
-                    mark_device(d,status,meta['version'],'DriverPack SQLite',note)
+                    mark_device(d,status,meta['version'],'GitHub index',note)
                     key=secrets.token_hex(8)
                     publish({'key':key,'source':'DriverFinder','name':name,'provider':meta['provider'],'hwid':meta['hwid'],
                              'version':str(d.get('Version') or '—')+' → '+meta['version'],
                              'catalogMetadata':meta,'metadataVerdict':verdict,'status':'current' if verdict=='not_newer' else 'review',
-                             'message':note+' · '+meta['pack']+' · '+('ZIP за індексом; доступність та INF/CAT ще не перевірено' if url else 'Прямий ZIP не визначено'),
+                             'message':note+' · '+meta['pack']+' · '+('BitTorrent: тільки вибраний 7z, INF/CAT ще не перевірено' if torrent else 'ZIP за індексом; доступність та INF/CAT ще не перевірено' if url else 'Прямий ZIP не визначено'),
+                             'transport':'torrent' if torrent else 'https',
                              'directZip':url,'allowed':False,'canCheck':indexed_actionable},
-                            {'source':'dp','instance':d.get('Instance'),'url':url,'catalog_version':meta['version'],
-                             'catalog_inf':meta['inf']} if indexed_actionable else {'source':'catalog-only'})
+                            {'source':'torrent' if torrent else 'dp','instance':d.get('Instance'),'url':url,'catalog_version':meta['version'],
+                             'catalog_inf':meta['inf'],'torrent_meta':meta} if indexed_actionable else {'source':'catalog-only'})
                     if verdict in ('newer','missing','vendor'):matches+=1
             if inbox_device(d):
                 log(f'{name}: вбудований системний драйвер Windows; пошук у зовнішньому каталозі не потрібен')
             elif d.get('Instance') in local_ready:
                 log(f'{name}: уже є перевірений локальний пакет')
             elif indexed_actionable and d.get('Instance') not in api_results:
-                log(f'{name}: ZIP-кандидат з SQLite; незалежні джерела Windows залишаються доступними')
+                log(f'{name}: кандидат з GitHub; незалежні джерела Windows залишаються доступними')
             elif not hwids:
                 log(f'{name}: немає підтримуваного Hardware ID')
             else:
@@ -486,6 +489,7 @@ def scan_microsoft_catalog():
 def check_package(key,shared_probe=None,finish=True,devices=None):
     row=next(r for r in STATE['rows'] if r['key']==key)
     private=PRIVATE[key]
+    prepared=None
     row_status(key,status='working',canCheck=False,message='Повне завантаження пакета для перевірки Windows')
     change(phase=row['source']+' · завантаження для перевірки · '+row['name'],detail=0)
     try:
@@ -548,7 +552,20 @@ def check_package(key,shared_probe=None,finish=True,devices=None):
             if result and private.get('catalog_version') and engine.version_tuple(result['version'])!=engine.version_tuple(private['catalog_version']):
                 return None,'Версія INF відрізняється від метаданих каталогу; автоматичне встановлення заблоковано'
             return result,note
-        if shared_probe is not None:
+        if private['source']=='torrent':
+            import torrentpack
+            def charge(n):
+                if STOP.is_set():raise RuntimeError('Зупинено')
+                if shared_probe is not None:
+                    if shared_probe.downloaded+n>shared_probe.max_download:raise ValueError('Пакет перевищує залишок ліміту групи; перевірте окремо')
+                    shared_probe.downloaded+=n
+            def torrent_phase(msg):
+                change(phase=msg+' · '+row['name'],detail=None);log(msg)
+            prepared,package_root,inf=torrentpack.prepare(private['torrent_meta'],STOP.is_set,charge,torrent_phase)
+            result,note=driver_status.choose(device,[inf])
+            if result and engine.version_tuple(result['version'])!=engine.version_tuple(private['catalog_version']):
+                result=None;note='Версія INF з torrent не відповідає GitHub-індексу'
+        elif shared_probe is not None:
             result,note=inspect(shared_probe)
         else:
             with tempfile.TemporaryDirectory(prefix='driverfinder-check-',ignore_cleanup_errors=True) as td:
@@ -565,6 +582,8 @@ def check_package(key,shared_probe=None,finish=True,devices=None):
             with LOCK:
                 private['expected_version']=result['version']
                 if result.get('provider'):private['expected_provider']=result['provider']
+                if prepared is not None:
+                    private['torrent_temp']=prepared;private['torrent_root']=str(package_root);private['torrent_inf']=str(inf);prepared=None
         outcome='ready' if eligible else 'current' if result and result['status'] in ('current','catalog-current') else 'review'
         row_status(key,status=outcome,allowed=eligible,canCheck=False,
                    version=str(device.get('Version') or '—')+' → '+(result['version'] if result else 'не підтверджено'),message=note)
@@ -573,6 +592,7 @@ def check_package(key,shared_probe=None,finish=True,devices=None):
         row_status(key,status='review',allowed=False,canCheck=False,message=str(e)[:400])
         log(row['name']+': '+str(e))
     finally:
+        if prepared is not None:prepared.cleanup()
         if finish:change(phase='Перевірку пакета завершено',percent=100,detail=None)
 
 def verify_batch(keys,limit=768*1024**2):
@@ -584,7 +604,7 @@ def verify_batch(keys,limit=768*1024**2):
             if STOP.is_set():break
             with LOCK:
                 row=next((r for r in STATE['rows'] if r['key']==key),None)
-                can_check=bool(row and row.get('canCheck') and row['status']=='review' and PRIVATE.get(key,{}).get('source') in ('dp','mscab'))
+                can_check=bool(row and row.get('canCheck') and row['status']=='review' and PRIVATE.get(key,{}).get('source') in ('dp','mscab','torrent'))
             if can_check:
                 if probe.downloaded>=probe.max_download:
                     row_status(key,message='Ліміт завантаження вичерпано; натисніть «Перевірити», щоб перевірити окремо');continue
@@ -623,6 +643,9 @@ def install(keys,allow_without):
             outcome=result.get('outcome','error');message=result.get('message','Невідомий результат');row_status(key,status=outcome,message=message,allowed=False);log(name+': '+message)
             if result.get('reboot'):change(reboot=True)
         except Exception as e:row_status(key,status='error',message=str(e)[:400],allowed=False);log(name+': '+str(e))
+        finally:
+            prepared=private.pop('torrent_temp',None)
+            if prepared is not None:prepared.cleanup()
         processed+=1;change(done=processed,percent=round(100*processed/total),detail=None)
     change(phase='Потрібне перезавантаження' if STATE['reboot'] else 'Зупинено після поточного пакета' if STOP.is_set() else 'Операцію завершено',scanned=False);log(STATE['phase'])
 def start(kind,fn,*args):
@@ -704,15 +727,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,{'ok':True})
             if not engine.supported():raise ValueError('Потрібна Windows 10/11 x64')
             with LOCK:
-                if action=='scan':start('scan',scan,data.get('dp') is True,data.get('turbo') is True,data.get('ms') is True)
+                if action=='scan':start('scan',scan,data.get('dp') is True,data.get('turbo') is True,data.get('ms') is True,True,data.get('torrent') is True)
                 elif action=='check-package':
                     key=data.get('key')
-                    if not STATE['scanned'] or not isinstance(key,str) or not any(r['key']==key and r.get('canCheck') and r['status']=='review' for r in STATE['rows']) or PRIVATE.get(key,{}).get('source') not in ('dp','mscab'):
+                    if not STATE['scanned'] or not isinstance(key,str) or not any(r['key']==key and r.get('canCheck') and r['status']=='review' for r in STATE['rows']) or PRIVATE.get(key,{}).get('source') not in ('dp','mscab','torrent'):
                         raise ValueError('Пакет недоступний для перевірки')
                     start('check',check_package,key)
                 elif action in ('verify-batch','update-all'):
                     keys=data.get('keys')
-                    available={r['key'] for r in STATE['rows'] if (r.get('allowed') and r['status']=='ready') or (r.get('canCheck') and r['status']=='review' and PRIVATE.get(r['key'],{}).get('source') in ('dp','mscab'))}
+                    available={r['key'] for r in STATE['rows'] if (r.get('allowed') and r['status']=='ready') or (r.get('canCheck') and r['status']=='review' and PRIVATE.get(r['key'],{}).get('source') in ('dp','mscab','torrent'))}
                     if not STATE['scanned'] or not isinstance(keys,list) or not keys or len(keys)!=len(set(keys)) or not set(keys)<=available or data.get('confirmed') is not True:raise ValueError('Потрібне підтвердження пакетів')
                     if action=='update-all':
                         if not engine.is_admin():raise ValueError('Потрібні права адміністратора')

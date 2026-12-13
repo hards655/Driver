@@ -140,6 +140,11 @@ def install_dp(row,emit):
             p=offline.safe_inf(Path(row['path']))
             files=[p]
             emit('Перевірка локального INF та підпису',None)
+        elif row.get('source')=='torrent':
+            import offline
+            p=offline.safe_inf(Path(row['torrent_inf']),Path(row['torrent_root']))
+            files=[p]
+            emit('Перевірка завантаженого torrent INF та підпису',None)
         elif row.get('source')=='mscab':
             import cabpackage
             archive=base/'driver.cab'
@@ -184,7 +189,7 @@ def install_dp(row,emit):
         _,p,cats=winners[0]
         target_version=inf_version(p)
         for cat in cats:
-            if row.get('source')=='local' and not offline.regular(cat): return {'outcome':'skip','message':'Неприпустиме посилання CAT'}
+            if row.get('source') in ('local','torrent') and not offline.regular(cat): return {'outcome':'skip','message':'Неприпустиме посилання CAT'}
             sig=ps('signature','-FilePath',cat)
             if not sig.get('ok'): return {'outcome':'skip','message':'Недійсний або неперевірений цифровий підпис CAT'}
         emit('Встановлення через PnPUtil',None)

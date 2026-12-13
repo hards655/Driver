@@ -1,4 +1,4 @@
-# Driver finder by Filonenko v2 — 3.0.0-alpha.2
+# Driver finder by Filonenko v2 — 3.0.0-alpha.3
 
 The maintained source is in `src/`. There is no patch folder or patch-application step. Previous releases and source are preserved in Git history.
 
@@ -14,3 +14,7 @@ Build on Windows x64 with Python 3.12, Go and WebView2 prerequisites: run `src/B
 ## DriverPack SQLite alpha.2
 
 See [the index guide](src/DRIVERPACK_INDEX.md). The new path turns local metadata into candidate HTTPS repack ZIPs, verifies the indexed INF/version and Windows ranking before quiet native installation, and optionally uses a local ZIP cache. The supplied archive contains metadata, not driver packages. CDN availability and real hardware are not certified.
+
+## Alpha.3: GitHub index and BitTorrent
+
+See [the index guide](src/DRIVERPACK_INDEX.md). Publish the supplied compact index in [index/](index/README.md) once; no end-user database installation. BitTorrent selects only the exact DP_*.7z archive, extracts the indexed driver directory and uses existing INF/CAT and Windows ranking guards before quiet installation. Live torrent availability and hardware installation are unverified.

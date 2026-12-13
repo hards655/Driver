@@ -25,7 +25,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='df-build-', ignore_cleanup_errors=True) as tmp:
         tmp=Path(tmp)
         run(sys.executable,'-m','PyInstaller','--noconfirm','--clean','--onedir','--windowed','--noupx','--name','DriverFinderInternal','--icon',ROOT/'DriverFinder.ico','--distpath',tmp/'dist','--workpath',tmp/'work','--specpath',tmp,
-            '--collect-all','webview','--collect-all','pythonnet','--collect-all','clr_loader','--hidden-import','clr',
+            '--collect-all','webview','--collect-all','pythonnet','--collect-all','clr_loader','--collect-all','py7zr','--hidden-import','clr',
             '--add-data',str(ROOT/'DriverFinderByFilonenko.html')+':.', '--add-data',str(ROOT/'windows.ps1')+':.', '--add-data',str(ROOT/'DriverFinder.ico')+':.',ROOT/'desktop.py')
         folder=tmp/'dist'/'DriverFinderInternal'
         ui=folder/'_internal'/'DriverFinderByFilonenko.html'
