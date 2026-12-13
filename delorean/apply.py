@@ -86,16 +86,33 @@ replace('server.py',"                        r=compatible[0];key=secrets.token_h
                         if not d.get('AvailableVersion'):
                             mark_device(d,available=r['driverVersion'],source='Microsoft Catalog',note='Версія з каталогу; сумісність ще не підтверджено')""")
 replace('server.py',"' → варіанти каталогу','status':'review'","' → '+r['driverVersion']+' (каталог)','status':'review'")
-replace('DriverFinderByFilonenko.html','Версія 0.7.21 TURBO','Версія 0.7.23 Delorean')
+replace('DriverFinderByFilonenko.html','Версія 0.7.21 TURBO','Версія 0.7.24')
 replace('DriverFinderByFilonenko.html',"current:'Актуальний у базі',outdated:","current:'Актуальний у базі',catalog_current:'Не новіший у каталозі',outdated:")
 replace('DriverFinderByFilonenko.html',"offered:'Оновлення запропоновано'","offered:'Кандидат на оновлення'")
 replace('DriverFinderByFilonenko.html',"function allCandidates(){return [...eligible(),...checkable()]}","function allCandidates(){return [...eligible(),...checkable().filter(r=>r.metadataVerdict!=='unknown')]}")
 replace('DriverFinderByFilonenko.html',"driverpack.io?'))return","driverpack.io та update.drp.su (до 64 пристроїв у запиті, без завантаження пакетів під час сканування)?'))return")
-replace('catalog.py','DriverFinder/0.7.22 (public driver lookup)','DriverFinder/0.7.23 (public driver lookup)')
+replace('catalog.py','DriverFinder/0.7.22 (public driver lookup)','DriverFinder/0.7.24 (public driver lookup)')
 import json
 p=root/'native/versioninfo.json'
 v=json.loads(p.read_text(encoding='utf-8'))
 for k in ('FileVersion','ProductVersion'):
-    v['FixedFileInfo'][k]['Patch']=23
-    v['StringFileInfo'][k]='0.7.23.0'
+    v['FixedFileInfo'][k]['Patch']=24
+    v['StringFileInfo'][k]='0.7.24.0'
+p.write_text(json.dumps(v,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
+
+# Public product branding; the Delorean protocol remains unchanged.
+replace('DriverFinderByFilonenko.html','<title>Driver finder by Filonenko — Driver management</title>','<title>Driver finder by Filonenko v2</title>')
+replace('DriverFinderByFilonenko.html','<small>by Filonenko</small>','<small>by Filonenko v2</small>')
+replace('desktop.py',"TITLE = 'Driver finder by Filonenko'","TITLE = 'Driver finder by Filonenko v2'")
+replace('desktop.py','Запустіть зовнішній Driver finder by Filonenko.exe.','Запустіть зовнішній Driver finder by Filonenko v2.exe.')
+replace('native/splash_windows.go','BY FILONENKO  /  STARTUP','BY FILONENKO V2  /  STARTUP')
+replace('native/splash_windows.go','Driver finder by Filonenko — запуск','Driver finder by Filonenko v2 — запуск')
+replace('native/main_windows.go','"Driver finder by Filonenko"','"Driver finder by Filonenko v2"')
+replace('server.py',"print('Driver finder by Filonenko: ","print('Driver finder by Filonenko v2: ")
+replace('build.py',"NAME='Driver finder by Filonenko.exe'","NAME='Driver finder by Filonenko v2.exe'")
+p=root/'native/versioninfo.json'
+v=json.loads(p.read_text(encoding='utf-8'))
+for k in ('FileDescription','ProductName'):
+    v['StringFileInfo'][k]='Driver finder by Filonenko v2'
+v['StringFileInfo']['OriginalFilename']='DriverFinderByFilonenko_v2.exe'
 p.write_text(json.dumps(v,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')

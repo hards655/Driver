@@ -1,4 +1,4 @@
-name: Build and release DriverFinder v0.7.23
+name: Build and release DriverFinder v0.7.24
 on:
   push:
     branches: [main]
@@ -25,7 +25,7 @@ on:
       - '.github/workflows/windows-single-exe.yml'
   workflow_dispatch:
 concurrency:
-  group: driverfinder-v0723-${{ github.ref }}
+  group: driverfinder-v0724-${{ github.ref }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -88,7 +88,7 @@ jobs:
       - name: Stage EXE
         shell: pwsh
         run: |
-          $exe = Join-Path $env:BUILD_ROOT 'dist/Driver finder by Filonenko.exe'
+          $exe = Join-Path $env:BUILD_ROOT 'dist/Driver finder by Filonenko v2.exe'
           if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build did not produce the required EXE.' }
           $out = Join-Path $env:GITHUB_WORKSPACE 'artifact'
           New-Item -ItemType Directory -Path $out -Force | Out-Null
@@ -97,7 +97,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: DriverFinderByFilonenko-Windows-x64
-          path: artifact/Driver finder by Filonenko.exe
+          path: artifact/Driver finder by Filonenko v2.exe
           if-no-files-found: error
   publish:
     needs: build
@@ -111,26 +111,26 @@ jobs:
         with:
           name: DriverFinderByFilonenko-Windows-x64
           path: artifact
-      - name: Publish v0.7.23 preview after tests
+      - name: Publish v0.7.24 preview after tests
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = Join-Path (Get-Location) 'artifact/Driver finder by Filonenko.exe'
+          $exe = Join-Path (Get-Location) 'artifact/Driver finder by Filonenko v2.exe'
           if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Executable missing' }
           $bytes = [IO.File]::ReadAllBytes($exe)
           if ($bytes.Length -lt 1024 -or $bytes[0] -ne 77 -or $bytes[1] -ne 90) { throw 'Invalid Windows executable' }
-          $asset = Join-Path (Get-Location) 'artifact/DriverFinderByFilonenko.exe'
+          $asset = Join-Path (Get-Location) 'artifact/DriverFinderByFilonenko_v2.exe'
           Copy-Item -LiteralPath $exe -Destination $asset
           $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksum = Join-Path (Get-Location) 'artifact/SHA256.txt'
-          "$hash  DriverFinderByFilonenko.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
-          $tag = 'v0.7.23'
+          "$hash  DriverFinderByFilonenko_v2.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
+          $tag = 'v0.7.24'
           gh release view $tag --repo $env:GH_REPO 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite published files.' }
-          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.23 Delorean - Windows x64' --prerelease --notes 'Delorean JSON API lookup, up to 64 devices per request. Installed vs offered versions and preliminary update verdict are displayed before any package download. Scan does not download ZIP/CAB files; explicit verification and existing INF/CAT, Windows ranking and PnPUtil checks remain mandatory. Public catalog and Windows Update fallback. HTTPS only; no telemetry or server hooks. Unsigned preview: live API compatibility and physical hardware installation have not been certified.'
+          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v2 - v0.7.24 - Windows x64' --prerelease --notes 'Delorean JSON API lookup, up to 64 devices per request. Installed vs offered versions and preliminary update verdict are displayed before any package download. Scan does not download ZIP/CAB files; explicit verification and existing INF/CAT, Windows ranking and PnPUtil checks remain mandatory. Public catalog and Windows Update fallback. HTTPS only; no telemetry or server hooks. Unsigned preview: live API compatibility and physical hardware installation have not been certified.'
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
           gh release view $tag --repo $env:GH_REPO --json url,assets,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }

@@ -7,3 +7,7 @@ The original ZIP and checksum are kept unchanged. CI copies drp_api.py and tests
 ## v0.7.23 metadata-first scan
 
 Scan compares reported and installed versions numerically using normalized vendor names, shows preliminary results before downloading, and does not automatically download ZIP/CAB packages during scan. Equal/older same-vendor packages are not selected. Newer and missing versions are candidates, not verified installable updates. Generic Microsoft replacements require Windows ranking. Unknown comparisons are excluded from the bulk candidate set; explicit checking is available where safe. A mismatch between advertised and actual INF version blocks automatic installation. The API batch limit remains 64.
+
+## v0.7.24 branding
+
+Public product name: Driver finder by Filonenko v2. The executable, UI, native splash and Windows version metadata use the new name. The v0.7.23 Delorean lookup and metadata-first behavior are unchanged. New release tag v0.7.24 preserves the previous published release.
