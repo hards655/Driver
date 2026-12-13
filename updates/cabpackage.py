@@ -37,6 +37,16 @@ def resolve(guid):
     if len(urls)!=1:raise ValueError('Microsoft Catalog: потрібен один однозначний CAB; знайдено '+str(len(urls)))
     return urls[0]
 def download(url,dest,progress):
+    import aria_download
+    if not allowed(url):
+        raise ValueError('Недозволений CAB URL')
+    if aria_download.CLIENT.is_file():
+        def open_cab(headers):
+            return build_opener(Redirect(allowed)).open(Request(url, headers=headers), timeout=30)
+        def valid_cab(path):
+            with path.open('rb') as stream:
+                return stream.read(4) == b'MSCF'
+        return aria_download.download(dest, open_cab, MAX, valid_cab, progress)
     return retry_download(lambda: _download_once(url,dest,progress))
 
 def _download_once(url,dest,progress):

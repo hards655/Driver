@@ -40,12 +40,12 @@ def public_listing_url(url):
     if not ID_RE.fullmatch(hwid):raise ValueError('Некоректний Hardware ID')
     return 'https://driverpack.io/ru/hwids/'+quote(hwid,safe='')
 
-def request(url, archive=False):
+def request(url, archive=False, headers=None):
     if not allowed(url, archive): raise ValueError('Неприпустима адреса')
     # The listing has all OS cards; select by explicit OS and DeviceID.
     # Archive requests retain their original URL and behavior.
     if not archive:url=public_listing_url(url)
-    return build_opener(RestrictedRedirect(archive)).open(Request(url, headers={'User-Agent':'DriverFinder/0.7.24 (public driver lookup)','Accept':'*/*'}), timeout=20)
+    return build_opener(RestrictedRedirect(archive)).open(Request(url, headers={'User-Agent':'DriverFinder/0.7.25 (public driver lookup)','Accept':'*/*', **(headers or {})}), timeout=20)
 
 class Visible(HTMLParser):
     def __init__(self): super().__init__(convert_charrefs=True); self.parts=[]; self.hidden=0
@@ -207,11 +207,24 @@ def default_os():
 
 def scan_devices():
     if os.name!='nt': raise RuntimeError('Сканування доступне лише у Windows')
-    ps=r'''$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $signed=@{}; Get-CimInstance Win32_PnPSignedDriver | ForEach-Object { if($_.DeviceID){$signed[$_.DeviceID]=$_} }; $rows=@(Get-CimInstance Win32_PnPEntity | Where-Object {$_.Present -eq $true -and $_.HardwareID} | ForEach-Object { [pscustomobject]@{ Name=$_.Name; Instance=$_.PNPDeviceID; NativeMatch=$true; Class=$_.PNPClass; Ids=@($_.HardwareID); Code=$_.ConfigManagerErrorCode; Version=$signed[$_.PNPDeviceID].DriverVersion; Provider=$signed[$_.PNPDeviceID].DriverProviderName; Inf=$signed[$_.PNPDeviceID].InfName; CompatibleIds=@($_.CompatibleID) } }); ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
+    ps=r'''$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $signed=@{}; Get-CimInstance Win32_PnPSignedDriver | ForEach-Object { if($_.DeviceID){$signed[$_.DeviceID]=$_} }; $rows=@(Get-CimInstance Win32_PnPEntity | Where-Object {$_.Present -eq $true } | ForEach-Object { [pscustomobject]@{ Name=$_.Name; Instance=$_.PNPDeviceID; NativeMatch=$true; Class=$_.PNPClass; Ids=@($_.HardwareID); Code=$_.ConfigManagerErrorCode; Version=$signed[$_.PNPDeviceID].DriverVersion; Provider=$signed[$_.PNPDeviceID].DriverProviderName; Inf=$signed[$_.PNPDeviceID].InfName; CompatibleIds=@($_.CompatibleID) } }); ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
     exe=Path(os.environ.get('SystemRoot',r'C:\Windows'))/'System32'/'WindowsPowerShell'/'v1.0'/'powershell.exe'
-    out=subprocess.run([str(exe),'-NoProfile','-NonInteractive','-Command',ps],capture_output=True,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW)
-    if out.returncode: raise RuntimeError(out.stderr.decode('utf-8',errors='replace')[:600])
-    return normalize_devices(json.loads(out.stdout.decode('utf-8-sig') or '[]'))
+    import device_ids
+    try:
+        native = device_ids.read_devices()
+    except OSError:
+        native = []
+    try:
+        out = subprocess.run([str(exe), '-NoProfile', '-NonInteractive', '-Command', ps],
+                             capture_output=True, timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
+        if out.returncode:
+            raise RuntimeError(out.stderr.decode('utf-8', errors='replace')[:600])
+        rows = normalize_devices(json.loads(out.stdout.decode('utf-8-sig') or '[]'))
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        if not native:
+            raise
+        rows = []
+    return device_ids.merge_ids(rows, native)
 
 # Problem codes that mean "no usable driver": not configured (1), reinstall
 # required (18), no driver (28), failed to load (31/39), ...
@@ -325,6 +338,10 @@ def fetch_candidates(ids,target,cache=None,page_reader=None,on_lookup=None,on_me
     return [],msg
 
 def download_zip(url,dest,progress=lambda done,total:None):
+    import aria_download, zipfile
+    if aria_download.CLIENT.is_file():
+        return aria_download.download(dest, lambda headers: request(url, True, headers),
+                                      2 * 1024**3, zipfile.is_zipfile, progress)
     return retry_download(lambda: _download_once(url,dest,progress))
 
 def _download_once(url,dest,progress):

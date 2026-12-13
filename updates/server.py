@@ -1,0 +1,653 @@
+import json,secrets,threading,webbrowser,time,sys,os,ctypes,subprocess,re
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import engine,catalog,offline,browserflow,driver_status
+import tempfile
+import turbo as turbo_scan
+import mscatalog,cabpackage
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
+ROOT=Path(__file__).resolve().parent; TOKEN=secrets.token_urlsafe(32); LOCK=threading.RLock(); STOP=threading.Event()
+STATE={'busy':False,'phase':'Готово до сканування','kind':'idle','percent':0,'detail':None,'rows':[],'devices':[],'logs':[],'reboot':False,'scanned':False,'error':'','done':0,'total':0,'restore':'Не створено','scanDone':0,'scanTotal':0,'scanMatches':0,'scanErrors':0,'scanStatus':'idle','wuCount':None,'finderMode':'','browserTask':None}
+PRIVATE={}
+BROWSER_ENABLED=False
+BROWSER_REPLY=None
+
+def browser_page(url,verify):
+    global BROWSER_REPLY
+    if not catalog.allowed(url):raise ValueError('Некоректна адреса каталогу')
+    task={'id':secrets.token_hex(12),'url':url,'verify':verify,'approved':0,'view':'permission' if verify else 'loading','openRequested':not verify}
+    with LOCK:
+        BROWSER_REPLY=None
+        change(browserTask=task,phase='DriverFinder · сайт обмежив доступ (HTTP 403)' if verify else 'DriverFinder · завантаження каталогу')
+    deadline=time.monotonic()+300
+    try:
+        while not STOP.wait(.2) and time.monotonic()<deadline:
+            with LOCK:
+                if BROWSER_REPLY is not None:
+                    result=BROWSER_REPLY
+                    if result.get('status')=='catalog':return result['html']
+                    raise catalog.BrowserUnavailable('HTTP 403: '+result.get('message','Доступ не підтверджено'))
+        raise catalog.BrowserUnavailable('HTTP 403: перевірку скасовано або час вичерпано')
+    finally:
+        with LOCK:
+            change(browserTask=None);BROWSER_REPLY=None
+
+def browser_reader(direct_read=None,guard=None):
+    use_browser=False
+    def read(url):
+        nonlocal use_browser
+        if STOP.is_set():raise catalog.BrowserUnavailable('Пошук зупинено')
+        if guard:guard(url)
+        if use_browser:return browser_page(url,False)
+        try:
+            if direct_read:return direct_read(url)
+            with catalog.request(url) as resp:
+                raw=resp.read(8*1024*1024+1)
+                if len(raw)>8*1024*1024:raise ValueError('Завелика відповідь каталогу')
+                return raw.decode(resp.headers.get_content_charset() or 'utf-8',errors='replace')
+        except HTTPError as e:
+            if e.code!=403:raise
+            if guard:guard(url)
+            log('DriverFinder: HTTP 403 — очікуємо рішення користувача щодо відкриття каталогу')
+            result=browser_page(url,True)
+            use_browser=True
+            return result
+    return read
+
+def change(**kwargs):
+    with LOCK: STATE.update(kwargs)
+def log(msg):
+    with LOCK: STATE['logs']=(STATE['logs']+[{'time':time.strftime('%H:%M:%S'),'text':str(msg)[:700]}])[-250:]
+def row_status(key,**kw):
+    with LOCK:
+        for r in STATE['rows']:
+            if r['key']==key:r.update(kw)
+def publish(row,private):
+    with LOCK: STATE['rows'].append(row);PRIVATE[row['key']]=private
+def mark_device(d,status=None,available=None,source=None,note=None):
+    with LOCK:
+        if status is not None:d['DriverStatus']=status
+        if available is not None:d['AvailableVersion']=available
+        if source is not None:d['DriverSource']=source
+        if note is not None:d['DriverNote']=note
+
+def initial_status(d):
+    if d.get('Code')==28:return 'missing'
+    if inbox_device(d):return 'system'
+    return 'unknown'
+
+def scan_local(devices,index,issues):
+    change(finderMode='offline',scanStatus='running',scanDone=0,scanMatches=0,scanErrors=issues,percent=0)
+    matches=0;processed=0
+    for d in devices:
+        if STOP.is_set():break
+        if not inbox_device(d):
+            files=[]
+            for h in engine.ids(d):
+                for p,v in index.get(h.upper(),[]):
+                    try:files.append(offline.safe_inf(p))
+                    except (OSError,ValueError):pass
+            result,note=driver_status.choose(d,files)
+            if result:
+                status=result['status']
+                mark_device(d,status,result['version'],'Локальна база',note)
+                if status in ('outdated','missing'):
+                    matches+=1;key=secrets.token_hex(8)
+                    publish({'key':key,'source':'DriverFinder','name':d.get('Name') or 'Невідомий пристрій','provider':result['provider'] or 'Локальна база','hwid':(engine.ids(d) or [''])[0],'version':str(d.get('Version') or '—')+' → '+result['version'],'status':'ready','message':note,'allowed':True}, {'source':'local','instance':d.get('Instance'),'path':str(result['path']),'expected_version':result['version']})
+            else:
+                mark_device(d,note=note,source='Локальна база')
+        processed+=1
+        change(scanDone=processed,scanMatches=matches,phase=f'DriverFinder · {processed} із {len(devices)} пристроїв',percent=round(100*processed/max(1,len(devices))))
+    status='stopped' if STOP.is_set() else 'partial' if issues else 'complete'
+    change(scanStatus=status)
+    if issues:change(error='DriverFinder: частину локальної бази не вдалося прочитати.')
+    log(f'DriverFinder (офлайн): {processed} із {len(devices)} пристроїв; кандидатів: {matches}; помилок бази: {issues}')
+
+def inbox_device(d):
+    if d.get('Code')!=0:
+        return False
+    ids=set(catalog.lookup_ids(engine.ids(d)))
+    name=str(d.get('Name') or '')
+    instance=str(d.get('Instance') or '')
+    if (instance.upper().startswith('ROOT\\KDNIC\\') or r'ROOT\KDNIC' in ids
+            or name.casefold().startswith('wan miniport (')):
+        return True
+    if r'ACPI\PNP0100' in ids and str(d.get('Class') or '').lower()=='system':
+        return True
+    return (str(d.get('Class') or '').lower()=='system'
+            and str(d.get('Provider') or '').casefold()=='microsoft'
+            and str(d.get('Inf') or '').casefold()=='machine.inf')
+
+def lookup_order(d):
+    if d.get('Code')==28: return 0
+    if engine.dp_update_allowed(d): return 1
+    return 3 if inbox_device(d) else 2
+
+def device_lookup_ids(d):
+    # Try actual HardwareIDs first, then only Windows-reported compatible
+    # IDs containing a concrete vendor and product. Never query broad class
+    # matches (PCI\\CC_..., USB\\Class_...) or guess a subsystem.
+    ids=engine.ids(d)
+    compatible=d.get('CompatibleIds') or []
+    extra=[i for i in compatible if isinstance(i,str) and re.fullmatch(
+        r'(?:PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})(?:&[A-Z0-9_]+)*',i,re.I)]
+    return catalog.lookup_ids(ids+extra)
+
+def scan(use_dp,turbo=False,ms=False):
+    # Keep archives only for the duration of this scan. Installation still
+    # re-reads hardware and downloads/revalidates the selected package.
+    with tempfile.TemporaryDirectory(prefix='driverfinder-versions-',ignore_cleanup_errors=True) as directory:
+        probe=driver_status.Probe(directory,STOP.is_set,lambda n:change(detail=n))
+        if turbo:
+            with turbo_scan.Prefetch(STOP.is_set) as prefetch, ThreadPoolExecutor(max_workers=1,thread_name_prefix='windows-update') as pool:
+                scan_with_versions(use_dp,probe,prefetch,pool)
+        else:scan_with_versions(use_dp,probe)
+    if ms and not STOP.is_set():
+        scan_microsoft_catalog()
+    if not STOP.is_set():
+        auto_verify()
+
+AUTO_VERIFY_LIMIT=768*1024**2
+def auto_verify():
+    """Download and check found packages automatically, so devices get a
+    verified available version and ready rows without an extra click.
+    Bounded by AUTO_VERIFY_LIMIT; remaining rows keep the manual button."""
+    with LOCK:
+        by_instance={d.get('Instance'):d for d in STATE['devices']}
+        rows=[r for r in STATE['rows'] if r.get('canCheck') and r['status']=='review'
+              and PRIVATE.get(r['key'],{}).get('source') in ('dp','mscab')]
+    if not rows:return
+    def order(r):
+        d=by_instance.get(PRIVATE[r['key']].get('instance')) or {}
+        return (d.get('Code')!=28,PRIVATE[r['key']]['source']!='dp')
+    keys=[r['key'] for r in sorted(rows,key=order)]
+    log(f'Автоматична перевірка знайдених пакетів: {len(keys)} (ліміт завантаження {AUTO_VERIFY_LIMIT//1024**2} МБ)')
+    change(phase='Автоматична перевірка знайдених пакетів',percent=0,detail=None)
+    verify_batch(keys,AUTO_VERIFY_LIMIT)
+    with LOCK:
+        ready=sum(1 for r in STATE['rows'] if r.get('allowed') and r['status']=='ready')
+        current=sum(1 for r in STATE['rows'] if r['status']=='current')
+    log(f'Автоматична перевірка: готових оновлень {ready}; актуальних {current}')
+    change(phase='Сканування зупинено' if STOP.is_set() else 'Сканування завершено',percent=100,detail=None)
+
+def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
+    change(phase='Визначення обладнання',percent=None,rows=[],devices=[],scanned=False,restore='Не створено',reboot=False,done=0,total=0,scanDone=0,scanTotal=0,scanMatches=0,scanErrors=0,scanStatus='idle' if use_dp else 'disabled',wuCount=None,finderMode='');PRIVATE.clear()
+    devices=catalog.scan_devices()
+    for d in devices:
+        mark_device(d,initial_status(d),'','',
+                    'Вбудований драйвер Windows' if inbox_device(d) else 'Ще не підтверджено версію у джерелах')
+    change(devices=devices,scanTotal=len(devices),turbo=bool(prefetch)); log(f'Windows: {len(devices)} пристроїв')
+    wu_future=wu_pool.submit(engine.ps,'scan') if wu_pool and not STOP.is_set() else None
+    if wu_future:log('TURBO: Windows Update запущено паралельно з пошуком')
+    local_count=0
+    if use_dp and not STOP.is_set():
+        change(phase='DriverFinder · перевірка локальної бази',percent=None)
+        index,local_count,issues=offline.build(devices,STOP.is_set,lambda n:change(phase=f'DriverFinder · індексація {n} INF',percent=None))
+        if local_count and not STOP.is_set():
+            log(f'DriverFinder: локальна база, {local_count} INF; зовнішній каталог не потрібен')
+            scan_local(devices,index,issues)
+    if use_dp and not local_count and not STOP.is_set():
+        change(finderMode='online')
+        target=catalog.default_os();cache=catalog.public_index(target);matches=errors=0;processed=0;blocked=False
+        reader=prefetch.read if prefetch else None
+        log('DriverFinder: звичайні сторінки /ru/hwids/<ID> без параметра ОС; відбір за ОС у картці. HTTP 403/429 припиняє прямі запити.')
+        change(scanStatus='running',phase='DriverFinder · 0 із '+str(len(devices))+' пристроїв',percent=0)
+        import re
+        # Resolve local published links before any remote access restriction.
+        def cached_priority(d):
+            if inbox_device(d):return 2
+            return 0 if any(catalog.catalog_url(h,target) in cache for h in device_lookup_ids(d)) else 1
+        ordered=sorted(devices,key=lambda d:(cached_priority(d),lookup_order(d))) if target else sorted(devices,key=lookup_order)
+        if prefetch:
+            log('TURBO: до 3 паралельних запитів; обмеження частоти та ручна перевірка збережені')
+            ordered=prefetch.devices(ordered,lambda d:[] if inbox_device(d) else device_lookup_ids(d),target,cache)
+        for d in ordered:
+            if STOP.is_set():break
+            name=d.get('Name') or 'Невідомий пристрій'
+            change(phase=f'DriverFinder · {processed} із {len(devices)} пристроїв',detail=None)
+            hwids=device_lookup_ids(d)
+            if inbox_device(d):
+                log(f'{name}: вбудований системний драйвер Windows; пошук у зовнішньому каталозі не потрібен')
+            elif not hwids:
+                log(f'{name}: немає підтримуваного Hardware ID')
+            else:
+                log(f'{name}: пошук {", ".join(hwids[:8])} · {target}')
+                def lookup_progress(hwid,status,detail):
+                    labels={'search':'Пошук','found':'Пакет знайдено','not_found':'Немає пакета','error':'Помилка'}
+                    with LOCK:
+                        attempts=d.setdefault('DriverLookups',[])
+                        if status=='search':
+                            attempts.append({'id':hwid,'status':status,'detail':''})
+                        elif attempts and attempts[-1]['id']==hwid:
+                            attempts[-1].update(status=status,detail=detail)
+                    if status=='search':
+                        change(phase='Пошук · '+name+' · '+hwid,detail=None)
+                    else:
+                        log(f'{name}: {hwid} · {labels[status]}'+(' · '+detail if detail else ''))
+                def metadata_progress(hwid,meta):
+                    with LOCK:d['CatalogMetadata']=dict(meta,hwid=hwid)
+                    log(f'{name}: каталог повідомляє версію {meta["version"]}; {meta.get("provider") or ""}; {meta.get("inf") or ""}; {meta.get("origin") or "онлайн-картка"}')
+                candidates,note=catalog.fetch_candidates(hwids,target,cache,page_reader=reader,on_lookup=lookup_progress,on_metadata=metadata_progress)
+                if candidates:
+                    hwid,page,url=candidates[0]
+                    with LOCK:
+                        d['DirectZip']=url if len(candidates)==1 and catalog.allowed(url,True) else ''
+                    result=None
+                    if len(candidates)!=1:
+                        note='Кілька ZIP: версію не підтверджено, потрібна ручна перевірка'
+                    elif not (d.get('Code')==28 or engine.dp_update_allowed(d)) or engine.RISK.search(name):
+                        note='Клас або стан потребує ручної перевірки'
+                    elif prefetch or d.get('CatalogMetadata',{}).get('origin'):
+                        note='Прямий ZIP знайдено; версію INF перевіримо під час завантаження'
+                    else:
+                        change(phase='Перевірка версії INF · '+name,detail=None)
+                        files,note=probe.files(url)
+                        if not note:
+                            result,note=driver_status.choose(d,files)
+                    if result:
+                        status=result['status']
+                        mark_device(d,status,result['version'],'DriverFinder',note)
+                        if status in ('outdated','missing'):
+                            matches+=1
+                            key=secrets.token_hex(8)
+                            publish({'key':key,'source':'DriverFinder','name':name,'provider':result['provider'] or 'Публічний каталог','hwid':hwid,'version':str(d.get('Version') or '—')+' → '+result['version'],'status':'ready','message':note,'allowed':True,'page':page}, {'source':'dp','instance':d.get('Instance'),'url':url,'expected_version':result['version']})
+                    else:
+                        mark_device(d,note=note,source='DriverFinder')
+                    # Show found packages even when no verified version or
+                    # update eligibility is available yet. Never mark ready
+                    # on the strength of untrusted catalog metadata alone.
+                    if not result or result['status'] not in ('outdated','missing'):
+                        meta=d.get('CatalogMetadata',{})
+                        key=secrets.token_hex(8)
+                        can_check=(not result and len(candidates)==1 and bool(d.get('Instance'))
+                                   and (d.get('Code')==28 or engine.dp_update_allowed(d)) and not engine.RISK.search(name))
+                        publish({'key':key,'source':'DriverFinder','name':name,'provider':meta.get('provider') or 'Публічний каталог','hwid':hwid,
+                                 'version':str(d.get('Version') or '—')+' → '+((result or {}).get('version') or meta.get('version') or 'не підтверджено'),
+                                 'catalogMetadata':meta,'directZip':url if len(candidates)==1 and catalog.allowed(url,True) else '',
+                                 'status':'review','message':note,'allowed':False,'page':page,'canCheck':bool(can_check)},
+                                {'source':'dp','instance':d.get('Instance'),'url':url})
+                    log(f'{name}: {note}')
+                    change(detail=None)
+                else:
+                    mark_device(d,note=note,source='DriverFinder')
+                    meta=d.get('CatalogMetadata')
+                    if meta:
+                        key=secrets.token_hex(8)
+                        publish({'key':key,'source':'DriverFinder','name':name,'provider':meta.get('provider') or 'Публічний каталог','hwid':meta['hwid'],
+                                 'version':str(d.get('Version') or '—')+' → '+meta['version'],'catalogMetadata':meta,
+                                 'status':'review','message':'Версія є на сторінці, прямий ZIP не підтверджено. '+note,'allowed':False},
+                                {'source':'catalog-only'})
+                    log(f'{name}: {note}')
+                    if 'Каталог недоступний' in note or 'HTTP ' in note: errors+=1
+                    if 'HTTP 403' in note or 'HTTP 429' in note:blocked=True
+            processed+=1
+            change(scanDone=processed,scanMatches=matches,scanErrors=errors,phase=f'DriverFinder · {processed} із {len(devices)} пристроїв',percent=round(100*processed/max(1,len(devices))))
+            if blocked:
+                break
+            # Avoid repeatedly hitting an unavailable service.
+            if errors>=5 and errors==processed:blocked=True;break
+        status='stopped' if STOP.is_set() else 'partial' if blocked or errors else 'complete'
+        change(scanStatus=status)
+        with LOCK:
+            found=sum(1 for r in STATE['rows'] if r['source']=='DriverFinder' and (r.get('directZip') or r.get('allowed')))
+        log(f'DriverFinder: {processed} із {len(devices)} пристроїв; знайдено пакетів: {found}; готових кандидатів: {matches}; помилок: {errors}')
+        if status=='partial':
+            if blocked:
+                change(finderMode='blocked',error='DriverFinder: сайт обмежив прямий доступ; онлайн-пошук неповний. Збережені пакети та Windows Update залишаються доступними. Зовнішнє вікно не відкривалося.')
+                log('DriverFinder: прямий пошук обмежено; збережені ZIP та окремий Microsoft Catalog доступні. Інші пристрої не перевірено онлайн.')
+            else:change(error='DriverFinder: каталог повернув помилки; перевірка неповна. Див. журнал.')
+    if not STOP.is_set():
+        change(phase='Перевірка Windows Update',percent=None)
+        try:
+            r=wu_future.result() if wu_future is not None else engine.ps('scan')
+            rows=r.get('rows',[]);change(wuCount=len(rows))
+            log(f'Windows Update: {len(rows)} запропонованих пакетів; код результату {r.get("resultCode","—")}; джерело {r.get("serverSelection","—")}; онлайн {r.get("online","—")}')
+            if r.get('excludeDrivers')==1:log('Windows Update: політика виключає драйвери з оновлень якості')
+            if r.get('useWSUS')==1:log('Windows Update: налаштований сервер WSUS; політику не змінено')
+            if not rows:log('Windows Update: нових пропозицій немає. Це не означає відсутність пакетів у Microsoft Update Catalog.')
+            for u in rows:
+                key=secrets.token_hex(8)
+                hwid=str(u.get('hwid') or '').upper()
+                version=driver_status.wu_version(u.get('name'))
+                offered=engine.version_tuple(version)
+                targets=[d for d in devices if mscatalog.exact_windows_match(d,hwid)]
+                log(f'Windows Update: {u["name"]}; ID {hwid or "—"}; збігів Windows: {len(targets)}')
+                # Windows Update offers a driver only when it ranks better than
+                # the installed one for that device. Only a numeric downgrade or
+                # the same version from the same vendor is rejected here.
+                verdicts=[wu_verdict(d,u,offered) for d in targets]
+                compatible=bool(targets) and all(v in ('missing','outdated') for v in verdicts)
+                allowed=bool(compatible and engine.wu_allowed(u))
+                for d,verdict in zip(targets,verdicts):
+                    existing=engine.version_tuple(d.get('AvailableVersion'))
+                    if verdict in ('missing','outdated'):
+                        if not existing or not offered or offered>existing or d.get('DriverStatus') not in ('missing','outdated'):
+                            mark_device(d,verdict,version or 'Windows Update','Windows Update',
+                                        'Windows Update пропонує драйвер'+(f' {version}' if version else '')+(f' від {u.get("date")}' if u.get('date') else ''))
+                    elif verdict=='current' and d.get('DriverStatus') not in ('missing','outdated'):
+                        mark_device(d,'current',version,'Windows Update','Windows Update пропонує ту саму або старішу версію')
+                installed=' / '.join(dict.fromkeys(str(d.get('Version') or '—') for d in targets)) or '—'
+                reason=('Доступне оновлення' if allowed else
+                        'Пристрій із цим Hardware ID не знайдено' if not targets else
+                        'Запропонована версія не новіша за встановлену' if 'current' in verdicts else
+                        'Потрібна ручна перевірка класу або типу оновлення')
+                publish({'key':key,'source':'Windows Update','name':u['name'],'provider':u.get('provider') or 'Microsoft Update','hwid':hwid,'version':installed+' → '+(version or 'версія в назві не вказана'),'status':'ready' if allowed else 'current' if 'current' in verdicts else 'review','message':reason,'allowed':allowed},dict(u,source='wu'))
+        except Exception as e: log('Windows Update: '+str(e));change(error=(STATE['error']+' ' if STATE['error'] else '')+'Не вдалося перевірити Windows Update; див. журнал.')
+    partial=STOP.is_set() or bool(STATE['error'])
+    change(scanned=True,phase='Сканування зупинено' if STOP.is_set() else 'Сканування завершено з помилками' if partial else 'Сканування завершено',percent=STATE['scanDone']*100//max(1,STATE['scanTotal']) if partial and use_dp else 100);log(STATE['phase'])
+def wu_verdict(d,u,offered):
+    """Status of a Windows Update driver offer for one matching device."""
+    if d.get('Code')==28:return 'missing'
+    current=engine.version_tuple(d.get('Version'))
+    # A device with a problem code (10, 43...) also benefits from a WU offer;
+    # the same-vendor no-downgrade rule still applies.
+    if offered and current and driver_status.same_vendor(u.get('provider'),d.get('Provider')):
+        return 'outdated' if offered>current else 'current'
+    # Different vendor, or no numeric version in the title: Windows Update's
+    # own applicability rules already established that the offer ranks higher.
+    return 'outdated'
+
+def scan_microsoft_catalog():
+    cache={};budget=12;blocked=False
+    # Prioritize absent drivers and devices not already verified. Bounded
+    # first-page lookup; all other device IDs remain available as manual links.
+    with LOCK:devices=list(STATE['devices'])
+    devices.sort(key=lambda d:(d.get('DriverStatus')!='missing',str(d.get('Class') or '').lower() not in engine.DP_CLASSES,d.get('DriverStatus') not in ('unknown','missing'),lookup_order(d)))
+    log('Microsoft Update Catalog: окремий пошук за Hardware ID; максимум 12 запитів')
+    # Round-robin: first identifier of every relevant device before aliases.
+    jobs=[(d,mscatalog.device_ids(d)) for d in devices if not inbox_device(d) and d.get('DriverStatus') not in ('system','current','outdated')]
+    for d,ids in [(d,ids[i:i+1]) for i in range(3) for d,ids in jobs if i<len(ids)]:
+        if STOP.is_set() or blocked:break
+        if d.get('MicrosoftCatalog'):continue
+        for hwid in ids:
+            if STOP.is_set():break
+            if hwid not in cache:
+                if budget<=0:break
+                budget-=1
+                change(phase='Microsoft Catalog · '+hwid,detail=None)
+                try:
+                    cache[hwid]=mscatalog.search(hwid)
+                except HTTPError as e:
+                    log(f'Microsoft Catalog · {hwid}: HTTP {e.code}')
+                    blocked=e.code in (403,429)
+                    if blocked:break
+                    cache[hwid]=None
+                except Exception as e:
+                    log(f'Microsoft Catalog · {hwid}: {str(e)[:180]}')
+                    cache[hwid]=None
+                if STOP.wait(.8):break
+            rows=cache.get(hwid)
+            with LOCK:
+                d.setdefault('MicrosoftLookups',[]).append({'id':hwid,'count':len(rows) if rows is not None else None})
+            if rows is None:continue
+            log(f'Microsoft Catalog · {hwid}: {len(rows)} записів на першій сторінці')
+            if rows:
+                with LOCK:
+                    d['MicrosoftCatalog']=rows[:25]
+                    d['MicrosoftQuery']=hwid
+                if d.get('Instance') and (d.get('Code')==28 or engine.dp_update_allowed(d)) and not engine.RISK.search(d.get('Name') or ''):
+                    # Only one recommended review row per device; the other
+                    # first-page variants remain visible in Hardware.
+                    target=catalog.default_os()
+                    compatible=[r for r in rows if mscatalog.os_supported(r['products'],target) and r.get('driverVersion')]
+                    if compatible:
+                        r=compatible[0];key=secrets.token_hex(8)
+                        publish({'key':key,'source':'Microsoft Catalog','name':d.get('Name') or r['title'],'provider':r['title'].split(' - ')[0],
+                                 'hwid':hwid,'version':str(d.get('Version') or '—')+' → варіанти каталогу','status':'review',
+                                 'message':f'{len(compatible)} варіантів; перед CAB перевіримо AMD64, ОС та точний Hardware ID. До 2 архівів у межах ліміту.',
+                                 'allowed':False,'canCheck':True},
+                                {'source':'mscab','instance':d['Instance'],'alternatives':compatible})
+                break
+        if budget<=0:break
+    log('Microsoft Catalog: '+('доступ обмежено' if blocked else 'пошук завершено')+f'; виконано {12-budget} запитів; результати каталогу не є підтвердженими оновленнями')
+    change(phase='Сканування завершено' if not STOP.is_set() else 'Сканування зупинено',detail=None)
+
+def check_package(key,shared_probe=None,finish=True,devices=None):
+    row=next(r for r in STATE['rows'] if r['key']==key)
+    private=PRIVATE[key]
+    row_status(key,status='working',canCheck=False,message='Повне завантаження пакета для перевірки Windows')
+    change(phase=row['source']+' · завантаження для перевірки · '+row['name'],detail=0)
+    try:
+        device=next((d for d in (devices if devices is not None else catalog.scan_devices()) if d.get('Instance')==private['instance']),None)
+        if not device:raise ValueError('Пристрій більше не підключено')
+        def inspect(probe):
+            if private['source']=='mscab':
+                note='Microsoft Catalog: сумісний варіант не підтверджено в межах перевірених записів'
+                attempted=0;not_newer=[]
+                alternatives=private.get('alternatives',[])
+                current=engine.version_tuple(device.get('Version'))
+                # A generic Microsoft driver's number (10.0.x) is not comparable
+                # with vendor versions; Windows ranking decides after download.
+                comparable=device.get('Code')!=28 and not driver_status.generic_driver(device)
+                if comparable and current:
+                    newer=[r for r in alternatives if (engine.version_tuple(r.get('driverVersion')) or ())>current]
+                    if newer:alternatives=newer
+                for candidate,meta in mscatalog.matching_details(device,alternatives,catalog.default_os(),probe,lambda msg:log('Microsoft Catalog · '+row['name']+' · '+msg)):
+                    if STOP.is_set() or attempted>=2:break
+                    current=engine.version_tuple(device.get('Version'))
+                    offered=engine.version_tuple(meta['version'])
+                    if comparable and current and offered and offered<=current:
+                        not_newer.append(meta['version'])
+                        log('Microsoft Catalog · '+row['name']+' · '+meta['version']+' не новіша за '+str(device.get('Version')))
+                        continue
+                    attempted+=1
+                    change(phase='Microsoft CAB · '+row['name']+' · '+meta['version'],detail=0)
+                    try:
+                        url=cabpackage.resolve(candidate['id'])
+                    except HTTPError as e:
+                        note='Microsoft CAB: HTTP '+str(e.code)
+                        if e.code in (403,429):probe.ms_blocked=True;break
+                        continue
+                    except Exception as e:
+                        note=str(e)[:250];log(note);continue
+                    files,note=probe.files(url,'mscab')
+                    result=None
+                    if not note:result,note=driver_status.choose(device,files)
+                    log('Microsoft Catalog · '+row['name']+' · '+note)
+                    if result and result['status'] in ('outdated','missing','current'):
+                        with LOCK:
+                            private['url']=url;private['updateid']=candidate['id']
+                        return result,note
+                    if probe.downloaded>=probe.max_download:break
+                if not attempted and not_newer:
+                    newest=max(not_newer,key=lambda v:engine.version_tuple(v) or ())
+                    return {'version':newest,'status':'catalog-current','provider':'Microsoft Catalog'},(
+                        'Збіг за ОС, AMD64 і Hardware ID у каталозі. Серед перевірених записів новішої версії немає; '
+                        'встановлено '+str(device.get('Version'))+', знайдено '+newest+'. CAB не завантажувався.')
+                return None,note
+            files,note=probe.files(private['url'],private['source'])
+            result=None
+            if not note:result,note=driver_status.choose(device,files)
+            return result,note
+        if shared_probe is not None:
+            result,note=inspect(shared_probe)
+        else:
+            with tempfile.TemporaryDirectory(prefix='driverfinder-check-',ignore_cleanup_errors=True) as td:
+                probe=driver_status.Probe(td,STOP.is_set,lambda n:change(detail=n),max_archive=512*1024**2,max_download=512*1024**2,full=True)
+                result,note=inspect(probe)
+        d=next((d for d in STATE['devices'] if d.get('Instance')==private['instance']),None)
+        if result and d and result['status']!='catalog-current':
+            previous=d.get('DriverStatus')
+            if previous not in ('outdated','current') or result['status']=='outdated' and (
+                    previous!='outdated' or (engine.version_tuple(result['version']) or ())>(engine.version_tuple(d.get('AvailableVersion')) or ())):
+                mark_device(d,result['status'],result['version'],row['source'],note)
+        eligible=bool(result and result['status'] in ('outdated','missing') and not STOP.is_set())
+        if eligible:
+            with LOCK:private['expected_version']=result['version']
+        outcome='ready' if eligible else 'current' if result and result['status'] in ('current','catalog-current') else 'review'
+        row_status(key,status=outcome,allowed=eligible,canCheck=False,
+                   version=str(device.get('Version') or '—')+' → '+(result['version'] if result else 'не підтверджено'),message=note)
+        log(row['source']+' · '+row['name']+': '+note)
+    except Exception as e:
+        row_status(key,status='review',allowed=False,canCheck=False,message=str(e)[:400])
+        log(row['name']+': '+str(e))
+    finally:
+        if finish:change(phase='Перевірку пакета завершено',percent=100,detail=None)
+
+def verify_batch(keys,limit=768*1024**2):
+    # One hardware snapshot for the whole batch instead of a WMI scan per package.
+    devices=catalog.scan_devices()
+    with tempfile.TemporaryDirectory(prefix='driverfinder-batch-',ignore_cleanup_errors=True) as td:
+        probe=driver_status.Probe(td,STOP.is_set,lambda n:change(detail=n),max_archive=512*1024**2,max_download=limit,full=True)
+        for i,key in enumerate(keys):
+            if STOP.is_set():break
+            with LOCK:
+                row=next((r for r in STATE['rows'] if r['key']==key),None)
+                can_check=bool(row and row.get('canCheck') and row['status']=='review' and PRIVATE.get(key,{}).get('source') in ('dp','mscab'))
+            if can_check:
+                if probe.downloaded>=probe.max_download:
+                    row_status(key,message='Ліміт завантаження вичерпано; натисніть «Перевірити», щоб перевірити окремо');continue
+                check_package(key,probe,False,devices)
+            change(percent=round(100*(i+1)/max(1,len(keys))),detail=None)
+
+def update_all_verified(keys,create_restore):
+    verify_batch(keys)
+    if STOP.is_set():
+        change(phase='Оновлення зупинено до встановлення')
+        return
+    with LOCK:
+        ready=[r['key'] for r in STATE['rows'] if r['key'] in keys and r.get('allowed') and r['status']=='ready']
+    if not ready:
+        change(phase='Немає підтверджених оновлень',percent=100,detail=None)
+        return
+    install(ready,create_restore)
+
+def install(keys,create_restore):
+    if not engine.is_admin():raise RuntimeError('Перезапустіть EXE звичайним кліком і підтвердьте UAC.')
+    change(phase='Підготовка до встановлення',percent=None,detail=None,done=0,total=len(keys),reboot=False,restore='Не вибрано')
+    if create_restore:
+        change(phase='Створення точки відновлення')
+        try:
+            point = engine.ps('restore')
+            change(restore='Створено №' + str(point['sequence']))
+            log('Точку відновлення підтверджено')
+        except Exception as error:
+            change(restore='Не вдалося створити')
+            raise RuntimeError(f'Встановлення зупинено. Не вдалося створити вибрану точку відновлення: {error}') from error
+    keys=sorted(keys,key=lambda k:PRIVATE[k]['source']!='wu');total=len(keys);processed=0
+    for key in keys:
+        if STOP.is_set() or STATE['reboot']:break
+        private=PRIVATE[key];row=next(r for r in STATE['rows'] if r['key']==key);name=row['name'];row_status(key,status='working',message='Виконується')
+        def emit(phase,detail=None):change(phase=phase+' · '+name,detail=detail);row_status(key,message=phase)
+        try:
+            if private['source']=='wu':
+                emit('Перевірка пакета'); result=engine.ps('apply','-UpdateID',private['id'],'-Revision',private['revision'],phase=lambda p:emit({'download':'Завантаження через Windows Update','install':'Встановлення через Windows Update'}.get(p,p)))
+            else:result=engine.install_dp(private,emit)
+            outcome=result.get('outcome','error');message=result.get('message','Невідомий результат');row_status(key,status=outcome,message=message,allowed=False);log(name+': '+message)
+            if result.get('reboot'):change(reboot=True)
+        except Exception as e:row_status(key,status='error',message=str(e)[:400],allowed=False);log(name+': '+str(e))
+        processed+=1;change(done=processed,percent=round(100*processed/total),detail=None)
+    change(phase='Потрібне перезавантаження' if STATE['reboot'] else 'Зупинено після поточного пакета' if STOP.is_set() else 'Операцію завершено',scanned=False);log(STATE['phase'])
+def start(kind,fn,*args):
+    with LOCK:
+        if STATE['busy']:raise ValueError('Операція вже виконується')
+        STOP.clear();change(busy=True,kind=kind,error='',percent=None,detail=None,phase='Підготовка')
+        def work():
+            try:fn(*args)
+            except Exception as e:change(error=str(e)[:700],phase='Операцію перервано');log(str(e))
+            finally:change(busy=False,detail=None)
+        threading.Thread(target=work,daemon=True).start()
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def send(self,status,body,mime='application/json; charset=utf-8'):
+        if not isinstance(body,bytes):body=json.dumps(body,ensure_ascii=False).encode('utf-8')
+        self.send_response(status);self.send_header('Content-Type',mime);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('X-Frame-Options','DENY');self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");self.end_headers();self.wfile.write(body)
+    def host(self):return self.headers.get('Host')==f'127.0.0.1:{self.server.server_port}'
+    def do_GET(self):
+        if not self.host() or self.path!=f'/{TOKEN}/':return self.send(404,{'error':'Not found'})
+        self.send(200,(ROOT/'DriverFinderByFilonenko.html').read_bytes(),'text/html; charset=utf-8')
+    def do_POST(self):
+        if not self.host() or self.headers.get('Origin')!=f'http://127.0.0.1:{self.server.server_port}' or self.headers.get('X-DriverFinder')!='1' or not self.path.startswith(f'/{TOKEN}/'):return self.send(403,{'error':'Forbidden'})
+        try:
+            n=int(self.headers.get('Content-Length','0'))
+            limit=16*1024*1024 if self.path==f'/{TOKEN}/browser-result' else 65536
+            if not 0<n<=limit:raise ValueError('Некоректний запит')
+            data=json.loads(self.rfile.read(n));action=self.path[len(TOKEN)+2:]
+            if not isinstance(data,dict):raise ValueError('Некоректний запит')
+            if action=='state':
+                with LOCK:
+                    # Only a same-origin authenticated browser state poll counts as
+                    # UI activity. The Python supervisor's own probes do not count.
+                    if self.headers.get('User-Agent','').startswith('Mozilla/'):
+                        STATE['uiTicks'] = STATE.get('uiTicks',0)+1
+                    return self.send(200,dict(STATE,admin=engine.is_admin(),supported=engine.supported(),os=catalog.default_os() if engine.supported() else ''))
+            if action=='stop':STOP.set();return self.send(200,{'ok':True})
+            if action in ('browser-approve','browser-wait','browser-result','browser-view','browser-open'):
+                global BROWSER_REPLY
+                with LOCK:
+                    task=STATE.get('browserTask')
+                    if not BROWSER_ENABLED or not task or data.get('id')!=task['id']:raise ValueError('Перевірка вже завершена')
+                    if action=='browser-open':
+                        if not task['verify'] or task['openRequested']:raise ValueError('Відкриття каталогу не очікується')
+                        change(browserTask=dict(task,openRequested=True,view='loading'),phase='DriverFinder · відкриття каталогу за підтвердженням')
+                    elif action=='browser-approve':
+                        if not task['verify'] or not task['openRequested']:raise ValueError('Спочатку відкрийте каталог')
+                        change(browserTask=dict(task,approved=task['approved']+1))
+                    elif action=='browser-wait':
+                        change(browserTask=dict(task,verify=True,view='challenge'),phase='DriverFinder · підтвердьте перевірку у вікні каталогу')
+                    elif action=='browser-view':
+                        view=data.get('view')
+                        if view not in ('loading','challenge','catalog','not_found','unknown','denied','wrong','invalid'):
+                            raise ValueError('Некоректний стан сторінки')
+                        detail=str(data.get('detail') or '')[:500] if view=='wrong' else ''
+                        if task['view']!=view or task.get('viewNote','')!=detail:
+                            change(browserTask=dict(task,view=view,viewNote=detail))
+                            if view=='wrong' and detail:
+                                log('Каталог: '+detail)
+                            if view=='not_found':
+                                log('Каталог: драйвер для цього Hardware ID відсутній; CAPTCHA не показано.')
+                            elif view=='catalog':
+                                log('Каталог: звичайна сторінка відкрита; CAPTCHA не показано.')
+                            elif view=='challenge':
+                                log('Каталог: потрібна ручна перевірка Cloudflare.')
+                    else:
+                        if BROWSER_REPLY is not None:raise ValueError('Відповідь уже отримано')
+                        if data.get('status')=='catalog':
+                            if task['verify'] and (not task['openRequested'] or not task['approved']):raise ValueError('Потрібне ручне підтвердження')
+                            status=browserflow.page_status(data.get('html'),task['url'],data.get('url'))
+                            if status!='catalog':
+                                reason=browserflow.mismatch_reason(task['url'],data.get('url'),data.get('html')) or ('Стан сторінки: '+status)
+                                log('Каталог: '+reason)
+                                raise ValueError(reason)
+                            ident=browserflow.page_identity(task['url'])
+                            links,_=catalog.parse_page(data['html'],ident[0])
+                            log('Каталог: Hardware ID та ОС підтверджено; ZIP-посилань: '+str(len(links)))
+                            BROWSER_REPLY={'status':'catalog','html':data['html']}
+                        else:BROWSER_REPLY={'status':'error','message':str(data.get('message','Доступ не підтверджено'))[:300]}
+                return self.send(200,{'ok':True})
+            if not engine.supported():raise ValueError('Потрібна Windows 10/11 x64')
+            with LOCK:
+                if action=='scan':start('scan',scan,data.get('dp') is True,data.get('turbo') is True,data.get('ms') is True)
+                elif action=='check-package':
+                    key=data.get('key')
+                    if not STATE['scanned'] or not isinstance(key,str) or not any(r['key']==key and r.get('canCheck') and r['status']=='review' for r in STATE['rows']) or PRIVATE.get(key,{}).get('source') not in ('dp','mscab'):
+                        raise ValueError('Пакет недоступний для перевірки')
+                    start('check',check_package,key)
+                elif action in ('verify-batch','update-all'):
+                    keys=data.get('keys')
+                    available={r['key'] for r in STATE['rows'] if (r.get('allowed') and r['status']=='ready') or (r.get('canCheck') and r['status']=='review' and PRIVATE.get(r['key'],{}).get('source') in ('dp','mscab'))}
+                    if not STATE['scanned'] or not isinstance(keys,list) or not keys or len(keys)!=len(set(keys)) or not set(keys)<=available or data.get('confirmed') is not True:raise ValueError('Потрібне підтвердження пакетів')
+                    if action=='update-all':
+                        if not engine.is_admin():raise ValueError('Потрібні права адміністратора')
+                        start('install',update_all_verified,keys,data.get('createRestore') is True)
+                    else:start('check',verify_batch,keys)
+                elif action=='install':
+                    keys=data.get('keys');available={r['key'] for r in STATE['rows'] if r['allowed'] and r['status']=='ready'}
+                    if not STATE['scanned'] or not isinstance(keys,list) or not keys or len(keys)!=len(set(keys)) or not set(keys)<=available or data.get('confirmed') is not True:raise ValueError('Спочатку виберіть доступні пакети та підтвердьте встановлення')
+                    if not engine.is_admin():raise ValueError('Потрібні права адміністратора')
+                    start('install',install,keys,data.get('createRestore') is True)
+                else:return self.send(404,{'error':'Not found'})
+            self.send(200,{'ok':True})
+        except Exception as e:self.send(400,{'error':str(e)[:700]})
+def main():
+    if os.name=='nt' and not engine.is_admin() and '--no-elevate' not in sys.argv:
+        code=ctypes.windll.shell32.ShellExecuteW(None,'runas',sys.executable,subprocess.list2cmdline([str(Path(__file__).resolve()),'--no-elevate']),str(ROOT),1)
+        if code>32:return
+        print('UAC declined: read-only mode.',flush=True)
+    with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+        url=f'http://127.0.0.1:{server.server_port}/{TOKEN}/';print('Driver finder by Filonenko: '+url+'\nKeep this window open until installation ends.',flush=True)
+        threading.Timer(.4,lambda:webbrowser.open(url)).start()
+        try:server.serve_forever()
+        except KeyboardInterrupt:pass
+if __name__=='__main__':main()
