@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import engine,catalog,offline,browserflow,driver_status
 import tempfile
 import turbo as turbo_scan
-import mscatalog,cabpackage,drp_api,metadata_compare
+import mscatalog,cabpackage,drp_api,metadata_compare,online_catalog
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 ROOT=Path(__file__).resolve().parent; TOKEN=secrets.token_urlsafe(32); LOCK=threading.RLock(); STOP=threading.Event()
@@ -135,8 +135,7 @@ def device_lookup_ids(d):
     return catalog.lookup_ids(ids+extra)
 
 def scan(use_dp,turbo=False,ms=False):
-    # Keep archives only for the duration of this scan. Installation still
-    # re-reads hardware and downloads/revalidates the selected package.
+    # Inventory and online metadata only. Explicit verification/install downloads packages.
     with tempfile.TemporaryDirectory(prefix='driverfinder-versions-',ignore_cleanup_errors=True) as directory:
         probe=driver_status.Probe(directory,STOP.is_set,lambda n:change(detail=n))
         if turbo:
@@ -172,7 +171,7 @@ def auto_verify():
     change(phase='Сканування зупинено' if STOP.is_set() else 'Сканування завершено',percent=100,detail=None)
 
 def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
-    change(phase='Визначення обладнання',percent=None,rows=[],devices=[],scanned=False,restore='Не створено',reboot=False,done=0,total=0,scanDone=0,scanTotal=0,scanMatches=0,scanErrors=0,scanSkipped=0,scanStatus='idle' if use_dp else 'disabled',wuCount=None,finderMode='');PRIVATE.clear()
+    change(phase='Визначення обладнання',percent=None,rows=[],devices=[],scanned=False,restore='Не створено',reboot=False,done=0,total=0,scanDone=0,scanTotal=0,scanMatches=0,scanErrors=0,scanSkipped=0,msStatus='idle',msDone=0,msTotal=0,msMatches=0,scanStatus='idle' if use_dp else 'disabled',wuCount=None,finderMode='');PRIVATE.clear()
     devices=catalog.scan_devices()
     for d in devices:
         mark_device(d,initial_status(d),'','',
@@ -231,7 +230,6 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
             elif not hwids:
                 log(f'{name}: немає підтримуваного Hardware ID')
             else:
-                log(f'{name}: пошук {", ".join(hwids[:8])} · {target}')
                 def lookup_progress(hwid,status,detail):
                     labels={'search':'Пошук','found':'Пакет знайдено','not_found':'Немає пакета','error':'Помилка'}
                     with LOCK:
@@ -252,8 +250,9 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
                     hwids=[h for h in hwids if target and catalog.catalog_url(h,target) in cache]
                     if not hwids:
                         skipped+=1
-                        mark_device(d,note='DriverPack недоступний; онлайн-версію не перевірено')
+                        mark_device(d,note='DriverPack недоступний; очікує перевірки в інших вибраних джерелах')
                         continue
+                log(f'{name}: пошук {", ".join(hwids[:8])} · {target}')
                 if api_result:
                     candidates,meta=api_result
                     api_hwid=candidates[0][0]
@@ -320,7 +319,7 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
         if status=='partial':
             if blocked:
                 change(finderMode='blocked',error='DriverFinder: сайт обмежив прямий доступ; онлайн-пошук неповний. Збережені пакети та Windows Update залишаються доступними. Зовнішнє вікно не відкривалося.')
-                log('DriverFinder: прямий пошук обмежено; збережені ZIP та окремий Microsoft Catalog доступні. Інші пристрої не перевірено онлайн.')
+                log('DriverPack недоступний: нові запити до нього припинено. Незалежні джерела мають власний статус.')
             else:change(error='DriverFinder: каталог повернув помилки; перевірка неповна. Див. журнал.')
     if not STOP.is_set():
         change(phase='Перевірка Windows Update',percent=None)
@@ -374,61 +373,83 @@ def wu_verdict(d,u,offered):
     return 'outdated'
 
 def scan_microsoft_catalog():
-    cache={};limit=64;budget=limit;blocked=False
-    # Prioritize absent drivers and devices not already verified. Bounded
-    # first-page lookup; all other device IDs remain available as manual links.
-    with LOCK:devices=list(STATE['devices'])
-    devices.sort(key=lambda d:(d.get('DriverStatus')!='missing',str(d.get('Class') or '').lower() not in engine.DP_CLASSES,d.get('DriverStatus') not in ('unknown','missing'),lookup_order(d)))
-    log('Microsoft Update Catalog: окремий пошук за Hardware ID; максимум 64 запити')
-    # Round-robin: first identifier of every relevant device before aliases.
-    jobs=[(d,mscatalog.device_ids(d)) for d in devices if not inbox_device(d) and d.get('DriverStatus') not in ('system','current','outdated') and (d.get('Code')==28 or engine.dp_update_allowed(d)) and not engine.RISK.search(d.get('Name') or '')]
-    for d,ids in [(d,ids[i:i+1]) for i in range(3) for d,ids in jobs if i<len(ids)]:
-        if STOP.is_set() or blocked:break
-        if d.get('MicrosoftCatalog'):continue
-        for hwid in ids:
-            if STOP.is_set():break
-            if hwid not in cache:
-                if budget<=0:break
-                budget-=1
-                change(phase='Microsoft Catalog · '+hwid,detail=None)
-                try:
-                    cache[hwid]=mscatalog.search(hwid)
-                except HTTPError as e:
-                    log(f'Microsoft Catalog · {hwid}: HTTP {e.code}')
-                    blocked=e.code in (403,429)
-                    if blocked:break
-                    cache[hwid]=None
-                except Exception as e:
-                    log(f'Microsoft Catalog · {hwid}: {str(e)[:180]}')
-                    cache[hwid]=None
-                if STOP.wait(.8):break
-            rows=cache.get(hwid)
+    """Independent metadata-only source. Search result titles are not proof of compatibility."""
+    with LOCK: devices=list(STATE['devices'])
+    target=catalog.default_os()
+    # Skip only known system devices and Windows Update offers already verified
+    # by the OS. Other physical devices can be inspected; unsupported classes
+    # remain manual and cannot be installed automatically.
+    jobs=[d for d in devices if not inbox_device(d) and
+          d.get('DriverStatus') not in ('system','outdated') and
+          d.get('Instance') and mscatalog.device_ids(d)]
+    jobs.sort(key=lambda d:(d.get('Code')!=28,
+                           not engine.dp_update_allowed(d),
+                           lookup_order(d)))
+    change(msStatus='running',msDone=0,msTotal=len(jobs),msMatches=0,
+           phase='Microsoft Catalog · перевірка метаданих',percent=0)
+    source=online_catalog.MicrosoftLookup(STOP.is_set,log)
+    matches=done=unresolved=0
+    for d in jobs:
+        if STOP.is_set() or source.blocked:break
+        name=d.get('Name') or 'Невідомий пристрій'
+        change(phase='Microsoft Catalog · '+name,detail=None)
+        result=source.lookup(d,target)
+        done+=1
+        with LOCK:
+            d['MicrosoftLookups']=result['lookups']
+            d['MicrosoftCatalog']=result['rows'][:25]
+            if result['lookups']:d['MicrosoftQuery']=result['lookups'][0]['id']
+        selected=result['candidate']
+        if selected:
+            row,meta,verdict,note=selected
+            offered=meta['version']
+            old_version=engine.version_tuple(d.get('AvailableVersion'))
+            previous=d.get('DriverStatus')
+            # Do not replace a valid newer proposal with a worse or
+            # incomparable catalog result. Keep one automatic choice/device.
             with LOCK:
-                d.setdefault('MicrosoftLookups',[]).append({'id':hwid,'count':len(rows) if rows is not None else None})
-            if rows is None:continue
-            log(f'Microsoft Catalog · {hwid}: {len(rows)} записів на першій сторінці')
-            if rows:
-                with LOCK:
-                    d['MicrosoftCatalog']=rows[:25]
-                    d['MicrosoftQuery']=hwid
-                if d.get('Instance') and (d.get('Code')==28 or engine.dp_update_allowed(d)) and not engine.RISK.search(d.get('Name') or ''):
-                    # Only one recommended review row per device; the other
-                    # first-page variants remain visible in Hardware.
-                    target=catalog.default_os()
-                    compatible=[r for r in rows if mscatalog.os_supported(r['products'],target) and r.get('driverVersion')]
-                    if compatible:
-                        r=compatible[0];key=secrets.token_hex(8)
-                        if not d.get('AvailableVersion'):
-                            mark_device(d,available=r['driverVersion'],source='Microsoft Catalog',note='Версія з каталогу; сумісність ще не підтверджено')
-                        publish({'key':key,'source':'Microsoft Catalog','name':d.get('Name') or r['title'],'provider':r['title'].split(' - ')[0],
-                                 'hwid':hwid,'version':str(d.get('Version') or '—')+' → '+r['driverVersion']+' (каталог)','status':'review',
-                                 'message':f'{len(compatible)} варіантів; перед CAB перевіримо AMD64, ОС та точний Hardware ID. До 2 архівів у межах ліміту.',
-                                 'allowed':False,'canCheck':True},
-                                {'source':'mscab','instance':d['Instance'],'alternatives':compatible})
-                break
-        if budget<=0:break
-    log('Microsoft Catalog: '+('доступ обмежено' if blocked else 'пошук завершено')+f'; виконано {limit-budget} запитів; результати каталогу не є підтвердженими оновленнями')
-    change(phase='Сканування завершено' if not STOP.is_set() else 'Сканування зупинено',detail=None)
+                old_rows=[r for r in STATE['rows'] if
+                    PRIVATE.get(r['key'],{}).get('instance')==d['Instance']
+                    and r.get('canCheck') and r.get('status')=='review']
+            old_meta=next((r.get('catalogMetadata',{}) for r in old_rows
+                           if r.get('metadataVerdict') in ('newer','missing','vendor')), {})
+            existing=bool(old_meta)
+            comparable=driver_status.same_vendor(old_meta.get('provider'),meta.get('provider'))
+            prefer=(not existing or (verdict in ('newer','missing','vendor') and
+                    comparable and (engine.version_tuple(offered) or ()) >= (old_version or ())))
+            if prefer:
+                status={'newer':'offered','vendor':'offered','missing':'missing',
+                        'not_newer':'catalog_current'}.get(verdict,initial_status(d))
+                mark_device(d,status,offered,'Microsoft Catalog',note)
+                can_check=verdict in ('newer','missing','vendor') and not engine.RISK.search(name)
+                if can_check:
+                    matches+=1
+                    # Avoid two packages for one device in bulk update.
+                    for old in old_rows:
+                        row_status(old['key'],canCheck=False,allowed=False,
+                                   message='Заміщено вибраним пакетом Microsoft Catalog')
+                key=secrets.token_hex(8)
+                publish({'key':key,'source':'Microsoft Catalog','name':name,
+                         'provider':meta.get('provider') or 'Microsoft Catalog',
+                         'hwid':next((h for h in meta['ids'] if mscatalog.exact_windows_match(d,h)),''),
+                         'version':str(d.get('Version') or '—')+' → '+offered,
+                         'catalogMetadata':dict(meta,origin='Microsoft Catalog: AMD64, ОС та ID перевірено'),
+                         'metadataVerdict':verdict,'status':'current' if verdict=='not_newer' else 'review',
+                         'message':note,'allowed':False,'canCheck':can_check},
+                        {'source':'mscab','instance':d['Instance'],'alternatives':[row],
+                         'catalog_version':offered,'catalog_provider':meta.get('provider','')})
+            log(f'Microsoft Catalog · {name}: {d.get("Version") or "—"} → {offered} · {note}')
+        else:
+            unresolved+=1
+            if not d.get('AvailableVersion'):
+                mark_device(d,note=result['note'],source='Microsoft Catalog')
+            log(f'Microsoft Catalog · {name}: {result["note"]}')
+        change(msDone=done,msMatches=matches,percent=round(100*done/max(1,len(jobs))),detail=None)
+    status='stopped' if STOP.is_set() else 'partial' if source.blocked or source.exhausted or source.errors else 'complete'
+    change(msStatus=status,msDone=done,msMatches=matches,
+           phase='Сканування зупинено' if STOP.is_set() else 'Перевірку метаданих завершено' if status=='complete' else 'Microsoft Catalog · неповна перевірка',
+           detail=None)
+    log(f'Microsoft Catalog: {done}/{len(jobs)} пристроїв; {source.searches} пошуків, {source.details_count} карток; {matches} кандидатів; {unresolved} без підтвердженої версії; статус {status}')
 
 def check_package(key,shared_probe=None,finish=True,devices=None):
     row=next(r for r in STATE['rows'] if r['key']==key)
@@ -447,14 +468,15 @@ def check_package(key,shared_probe=None,finish=True,devices=None):
                 # A generic Microsoft driver's number (10.0.x) is not comparable
                 # with vendor versions; Windows ranking decides after download.
                 comparable=device.get('Code')!=28 and not driver_status.generic_driver(device)
-                if comparable and current:
-                    newer=[r for r in alternatives if (engine.version_tuple(r.get('driverVersion')) or ())>current]
-                    if newer:alternatives=newer
                 for candidate,meta in mscatalog.matching_details(device,alternatives,catalog.default_os(),probe,lambda msg:log('Microsoft Catalog · '+row['name']+' · '+msg)):
                     if STOP.is_set() or attempted>=2:break
                     current=engine.version_tuple(device.get('Version'))
                     offered=engine.version_tuple(meta['version'])
-                    if comparable and current and offered and offered<=current:
+                    if private.get('catalog_version') and offered!=engine.version_tuple(private['catalog_version']):
+                        note='Метадані змінилися; повторіть сканування';continue
+                    if private.get('catalog_provider') and not driver_status.same_vendor(private['catalog_provider'],meta.get('provider')):
+                        note='Виробник змінився; повторіть сканування';continue
+                    if comparable and current and offered and driver_status.same_vendor(device.get('Provider'),meta.get('provider')) and offered<=current:
                         not_newer.append(meta['version'])
                         log('Microsoft Catalog · '+row['name']+' · '+meta['version']+' не новіша за '+str(device.get('Version')))
                         continue
@@ -471,6 +493,8 @@ def check_package(key,shared_probe=None,finish=True,devices=None):
                     files,note=probe.files(url,'mscab')
                     result=None
                     if not note:result,note=driver_status.choose(device,files)
+                    if result and engine.version_tuple(result['version'])!=offered:
+                        result=None;note='Версія INF відрізняється від картки Microsoft; пакет відхилено'
                     log('Microsoft Catalog · '+row['name']+' · '+note)
                     if result and result['status'] in ('outdated','missing','current'):
                         with LOCK:

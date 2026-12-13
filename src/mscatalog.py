@@ -86,7 +86,7 @@ def parse(raw):
 
 def search(hwid):
     url=search_url(hwid)
-    with build_opener(Redirect(hwid)).open(Request(url,headers={'User-Agent':'DriverFinder/0.7.16 (driver catalog lookup)','Accept':'text/html','Accept-Language':'en-US,en;q=0.9'}),timeout=12) as r:
+    with build_opener(Redirect(hwid)).open(Request(url,headers={'User-Agent':'DriverFinder/0.7.26 (driver catalog lookup)','Accept':'text/html','Accept-Language':'en-US,en;q=0.9'}),timeout=12) as r:
         if not valid_url(r.geturl(),hwid):raise ValueError('Невірна адреса відповіді')
         raw=r.read(4*1024*1024+1)
         if len(raw)>4*1024*1024:raise ValueError('Завелика відповідь Microsoft Catalog')
@@ -156,7 +156,7 @@ class DetailRedirect(HTTPRedirectHandler):
 
 def details(guid):
     url=detail_url(guid)
-    with build_opener(DetailRedirect(guid)).open(Request(url,headers={'User-Agent':'DriverFinder/0.7.19','Accept':'text/html','Accept-Language':'en-US,en;q=0.9'}),timeout=15) as r:
+    with build_opener(DetailRedirect(guid)).open(Request(url,headers={'User-Agent':'DriverFinder/0.7.26','Accept':'text/html','Accept-Language':'en-US,en;q=0.9'}),timeout=15) as r:
         if not valid_detail_url(r.geturl(),guid):raise ValueError('Некоректна адреса деталей')
         raw=r.read(4*1024*1024+1)
         if len(raw)>4*1024*1024:raise ValueError('Завелика відповідь деталей')

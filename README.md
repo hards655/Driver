@@ -1,0 +1,12 @@
+# Driver finder by Filonenko v2 — 0.7.26
+
+The maintained source is in `src/`. There is no patch folder or patch-application step. Previous releases and source are preserved in Git history.
+
+## Search and installation
+
+- Default: Windows Update and Microsoft Update Catalog. The latter requests search pages and individual metadata cards, checks AMD64, Windows product and exact Windows-reported Hardware/Compatible IDs, then compares installed and available versions and vendors. Only user-selected candidates are downloaded. No CAB/ZIP is downloaded during scan.
+- Optional: DriverPack / local Drivers folder. Delorean API retains batches of up to 64 devices; an HTTP 403 or 429 stops new requests to that provider. It cannot be made available by changing the application alone. Saved ZIP metadata is explicitly labelled.
+- Same-vendor equal/older versions are not selected. A generic Microsoft driver may be a vendor replacement candidate, not a proven numeric upgrade. Unknown/different vendor, risky and unsupported classes are not bulk-installed.
+- Microsoft lookups are bounded and deduplicated (64 searches and 160 detail requests per scan), stop on 403/429, and show partial status if limited. Metadata is not a guarantee that Windows will install a driver. The existing INF/CAT, Windows ranking, restore point, PnPUtil and post-install device verification are retained.
+
+Build on Windows x64 with Python 3.12, Go and WebView2 prerequisites: run `src/Build-Single-EXE.cmd` or `python src/build.py`. GitHub Actions builds and tests the tracked source, then publishes the EXE and SHA256 as a new prerelease. The old release is not overwritten. Live DriverPack access and physical-hardware installations are not certified.

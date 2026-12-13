@@ -1,31 +1,17 @@
-name: Build and release DriverFinder v0.7.25
+name: Build and release DriverFinder v0.7.26
 on:
   push:
     branches: [main]
     paths:
-      - 'DriverFinderByFilonenko_v0.7.22_source.zip'
-      - '**/build.py'
-      - '**/requirements-build.txt'
-      - '**/DriverFinderByFilonenko.html'
-      - '**/native/*.go'
-      - '**/desktop.py'
-      - '**/server.py'
-      - '**/engine.py'
-      - '**/catalog.py'
-      - '**/offline.py'
-      - '**/browserflow.py'
-      - '**/windows.ps1'
-      - '**/test_*.py'
-      - '**/DriverFinder.ico'
+      - 'src/**'
       - '.github/workflows/windows-single-exe.yml'
-      - 'delorean/**'
   pull_request:
     paths:
-      - 'delorean/**'
+      - 'src/**'
       - '.github/workflows/windows-single-exe.yml'
   workflow_dispatch:
 concurrency:
-  group: driverfinder-v0725-${{ github.ref }}
+  group: driverfinder-v0726-${{ github.ref }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -37,24 +23,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Locate and validate source
+      - name: Select version-controlled source
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $archive = Join-Path $env:GITHUB_WORKSPACE 'DriverFinderByFilonenko_v0.7.22_source.zip'
-          if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'Source archive missing' }
-          $expected = '04f9f7e591f06381cc4575826dccf74c505df25795d3a0e652ac1bfbfe1c2014'
-          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) { throw 'Source archive checksum mismatch' }
-          $project = Join-Path $env:RUNNER_TEMP 'driverfinder-v0722'
-          Expand-Archive -LiteralPath $archive -DestinationPath $project -Force
-          Write-Host "Building original v0.7.22 source archive, SHA256 $actual, before the Delorean overlay."
-          $required = @('build.py','requirements-build.txt','DriverFinderByFilonenko.html','DriverFinder.ico','desktop.py','server.py','engine.py','catalog.py','offline.py','browserflow.py','windows.ps1','native/main_windows.go','native/splash_windows.go','native/versioninfo.json','native/extract.go','native/extract_test.go','test_engine.py','test_desktop.py','test_offline.py','test_browserflow.py')
-          foreach ($file in $required) {
-            if (-not (Test-Path -LiteralPath (Join-Path $project $file) -PathType Leaf)) { throw "Missing source file: $file" }
-          }
+          $project = Join-Path $env:GITHUB_WORKSPACE 'src'
+          if (-not (Test-Path (Join-Path $project 'build.py'))) { throw 'Source missing' }
           "BUILD_ROOT=$project" >> $env:GITHUB_ENV
-          Write-Host "Project source validated: $project"
+          Write-Host "Building source directly from $project"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -63,15 +39,6 @@ jobs:
         with:
           go-version: '1.25.x'
           cache: false
-      - name: Apply Delorean API integration
-        shell: pwsh
-        run: |
-          $overlay = Join-Path $env:GITHUB_WORKSPACE 'delorean'
-          Copy-Item (Join-Path $overlay 'drp_api.py') $env:BUILD_ROOT
-          Copy-Item (Join-Path $overlay 'test_drp_api.py') $env:BUILD_ROOT
-          Copy-Item (Join-Path $overlay 'metadata_compare.py') $env:BUILD_ROOT
-          Copy-Item (Join-Path $overlay 'test_metadata_compare.py') $env:BUILD_ROOT
-          python (Join-Path $overlay 'apply.py') $env:BUILD_ROOT
       - name: Install build dependencies
         shell: pwsh
         run: |
@@ -111,7 +78,7 @@ jobs:
         with:
           name: DriverFinderByFilonenko-Windows-x64
           path: artifact
-      - name: Publish v0.7.25 preview after tests
+      - name: Publish v0.7.26 preview after tests
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -127,10 +94,10 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksum = Join-Path (Get-Location) 'artifact/SHA256.txt'
           "$hash  DriverFinderByFilonenko_v2.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
-          $tag = 'v0.7.25'
+          $tag = 'v0.7.26'
           gh release view $tag --repo $env:GH_REPO 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite published files.' }
-          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v2 - v0.7.25 - Windows x64' --prerelease --notes 'Fix cached Intel/Realtek metadata-to-ZIP association and continue local results after HTTP 403/429 without new DriverPack requests. Optional independent Microsoft Catalog search up to 64 requests. Delorean JSON API lookup, up to 64 devices per request. Installed vs offered versions and preliminary update verdict are displayed before any package download. Scan does not download ZIP/CAB files; explicit verification and existing INF/CAT, Windows ranking and PnPUtil checks remain mandatory. Public catalog and Windows Update fallback. HTTPS only; no telemetry or server hooks. Unsigned preview: live API compatibility and physical hardware installation have not been certified.'
+          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v2 - v0.7.26 - Windows x64' --prerelease --notes 'Source is now directly version-controlled in src; no patch overlay. Microsoft Catalog is the default online source with exact hardware/OS/architecture metadata checks before CAB download, and Windows Update remains available. DriverPack is optional and retains 64-device API batches; access denial is respected. Existing signatures, native Windows ranking and PnPUtil checks are retained. Unsigned preview; physical Windows installation and live DriverPack access remain unverified.'
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
           gh release view $tag --repo $env:GH_REPO --json url,assets,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
