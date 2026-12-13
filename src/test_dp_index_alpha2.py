@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 import zipfile
@@ -23,7 +24,7 @@ class IndexAlpha2Tests(unittest.TestCase):
     def test_readonly_lookup(self):
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'db.sqlite'
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db:
                 db.executescript("""
                 CREATE TABLE Devices(id INTEGER,deviceId TEXT,manufacturer TEXT);
                 CREATE TABLE Usable(deviceId INTEGER,sectionId INTEGER,system TEXT,rank REAL);
@@ -35,6 +36,7 @@ class IndexAlpha2Tests(unittest.TestCase):
                 INSERT INTO Drivers VALUES(1,'2.0','2026-08-15','default','DP_Test_26082','Vendor/10x64/2','driver.inf','[]','[]',NULL,NULL),
                 (2,'9.0','2026-08-15','default','DP_Test_26082','Vendor/10x64/9','driver.inf','[]','[]',NULL,NULL);
                 """)
+                db.commit()
             before=path.read_bytes()
             device={'Instance':'a','Ids':[r'PCI\VEN_1234&DEV_5678']}
             m=dp_index.lookup([device],'windows-11-x64',path=path,build=26100)['a']
