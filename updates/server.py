@@ -134,15 +134,15 @@ def device_lookup_ids(d):
         r'(?:PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})(?:&[A-Z0-9_]+)*',i,re.I)]
     return catalog.lookup_ids(ids+extra)
 
-def scan(use_dp,turbo=False,ms=False):
+def scan(use_dp,turbo=False,ms=False,allow_pages=False,select_online=False):
     # Keep archives only for the duration of this scan. Installation still
     # re-reads hardware and downloads/revalidates the selected package.
     with tempfile.TemporaryDirectory(prefix='driverfinder-versions-',ignore_cleanup_errors=True) as directory:
         probe=driver_status.Probe(directory,STOP.is_set,lambda n:change(detail=n))
         if turbo:
             with turbo_scan.Prefetch(STOP.is_set) as prefetch, ThreadPoolExecutor(max_workers=1,thread_name_prefix='windows-update') as pool:
-                scan_with_versions(use_dp,probe,prefetch,pool)
-        else:scan_with_versions(use_dp,probe)
+                scan_with_versions(use_dp,probe,prefetch,pool,allow_pages,select_online)
+        else:scan_with_versions(use_dp,probe,allow_pages=allow_pages,select_online=select_online)
     if ms and not STOP.is_set():
         scan_microsoft_catalog()
     if not STOP.is_set():
@@ -171,8 +171,8 @@ def auto_verify():
     log(f'Автоматична перевірка: готових оновлень {ready}; актуальних {current}')
     change(phase='Сканування зупинено' if STOP.is_set() else 'Сканування завершено',percent=100,detail=None)
 
-def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
-    change(phase='Визначення обладнання',percent=None,rows=[],devices=[],scanned=False,restore='Не створено',reboot=False,done=0,total=0,scanDone=0,scanTotal=0,scanMatches=0,scanErrors=0,scanStatus='idle' if use_dp else 'disabled',wuCount=None,finderMode='');PRIVATE.clear()
+def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None,allow_pages=False,select_online=False):
+    change(phase='Визначення обладнання',percent=None,rows=[],devices=[],scanned=False,restore='Не створено',reboot=False,done=0,total=0,scanDone=0,scanTotal=0,scanMatches=0,scanErrors=0,scanStatus='idle' if use_dp else 'disabled',wuCount=None,finderMode='',selectionMessage='');PRIVATE.clear()
     devices=catalog.scan_devices()
     for d in devices:
         mark_device(d,initial_status(d),'','',
@@ -188,10 +188,22 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
             log(f'DriverFinder: локальна база, {local_count} INF; зовнішній каталог не потрібен')
             scan_local(devices,index,issues)
     if use_dp and not local_count and not STOP.is_set():
-        change(finderMode='online')
+        change(finderMode='online' if allow_pages else 'index')
         target=catalog.default_os();cache=catalog.public_index(target);matches=errors=0;processed=0;blocked=False
+        selections = {}
+        if select_online and target in ('windows-10-x64', 'windows-11-x64'):
+            import dp_select
+            change(phase='DriverPack · підбір за Hardware ID', detail=None)
+            eligible_devices = [d for d in devices if d.get('Instance') and not inbox_device(d)]
+            selections, issue = dp_select.select(eligible_devices, sys.getwindowsversion().build, STOP.is_set)
+            message = ('Сервіс підбору DriverPack: ' + issue + '. Продовжуємо з іншими джерелами.'
+                       if issue else 'Сервіс підбору DriverPack: отримано відповідей ' + str(len(selections)))
+            log(message)
+            change(selectionMessage=message)
         reader=prefetch.read if prefetch else None
-        log('DriverFinder: звичайні сторінки /ru/hwids/<ID> без параметра ОС; відбір за ОС у картці. HTTP 403/429 припиняє прямі запити.')
+        if not allow_pages:
+            log('DriverFinder: пошук прямих ZIP у вбудованому індексі за Hardware ID та ОС.')
+        else:log('DriverFinder: звичайні сторінки /ru/hwids/<ID> без параметра ОС; відбір за ОС у картці. HTTP 403/429 припиняє прямі запити.')
         change(scanStatus='running',phase='DriverFinder · 0 із '+str(len(devices))+' пристроїв',percent=0)
         import re
         # Resolve local published links before any remote access restriction.
@@ -199,7 +211,7 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
             if inbox_device(d):return 2
             return 0 if any(catalog.catalog_url(h,target) in cache for h in device_lookup_ids(d)) else 1
         ordered=sorted(devices,key=lambda d:(cached_priority(d),lookup_order(d))) if target else sorted(devices,key=lookup_order)
-        if prefetch:
+        if prefetch and allow_pages and not select_online:
             log('TURBO: до 3 паралельних запитів; обмеження частоти та ручна перевірка збережені')
             ordered=prefetch.devices(ordered,lambda d:[] if inbox_device(d) else device_lookup_ids(d),target,cache)
         for d in ordered:
@@ -228,7 +240,15 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
                 def metadata_progress(hwid,meta):
                     with LOCK:d['CatalogMetadata']=dict(meta,hwid=hwid)
                     log(f'{name}: каталог повідомляє версію {meta["version"]}; {meta.get("provider") or ""}; {meta.get("inf") or ""}; {meta.get("origin") or "онлайн-картка"}')
-                candidates,note=catalog.fetch_candidates(hwids,target,cache,page_reader=reader,on_lookup=lookup_progress,on_metadata=metadata_progress)
+                match = selections.get(d.get('Instance'))
+                if match and match[1]:
+                    hwid, links = match
+                    candidates = [(hwid, catalog.catalog_url(hwid,target), link) for link in links]
+                    note = 'Пакет запропоновано сервісом підбору DriverPack'
+                    lookup_progress(hwid, 'search', '')
+                    lookup_progress(hwid, 'found', note)
+                else:
+                    candidates,note=catalog.fetch_candidates(hwids,target,cache,page_reader=reader,on_lookup=lookup_progress,on_metadata=metadata_progress,allow_pages=allow_pages)
                 if candidates:
                     hwid,page,url=candidates[0]
                     with LOCK:
@@ -618,7 +638,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,{'ok':True})
             if not engine.supported():raise ValueError('Потрібна Windows 10/11 x64')
             with LOCK:
-                if action=='scan':start('scan',scan,data.get('dp') is True,data.get('turbo') is True,data.get('ms') is True)
+                if action=='scan':start('scan',scan,data.get('dp') is True,data.get('turbo') is True,data.get('ms') is True,data.get('pages') is True,data.get('selectOnline') is True)
                 elif action=='check-package':
                     key=data.get('key')
                     if not STATE['scanned'] or not isinstance(key,str) or not any(r['key']==key and r.get('canCheck') and r['status']=='review' for r in STATE['rows']) or PRIVATE.get(key,{}).get('source') not in ('dp','mscab'):

@@ -59,7 +59,7 @@ class Tests(unittest.TestCase):
         nic={'Name':'NIC','Class':'Net','Code':28,'Ids':[r'PCI\VEN_10EC&DEV_8168']}
         server.STOP.clear();server.change(error='')
         with patch.object(catalog,'scan_devices',return_value=[timer,nic]),patch.object(catalog,'fetch_candidates',return_value=([],'ZIP не знайдено')) as fetch,patch.object(engine,'ps',return_value={'rows':[]}):
-            server.scan(True)
+            server.scan(True,allow_pages=True)
         self.assertEqual(fetch.call_count,1)
         self.assertEqual(fetch.call_args.args[0],nic['Ids'])
         self.assertEqual(server.STATE['scanDone'],2)
@@ -79,13 +79,13 @@ class Tests(unittest.TestCase):
             if 'scanDone' in kwargs:progress.append(kwargs['scanDone'])
         server.STOP.clear();server.change(error='')
         with patch.object(catalog,'scan_devices',return_value=devices),patch.object(catalog,'fetch_candidates',return_value=([], 'ZIP не знайдено')) as fetch,patch.object(engine,'ps',return_value={'rows':[]}),patch.object(server,'change',side_effect=capture):
-            server.scan(True)
+            server.scan(True,allow_pages=True)
         self.assertEqual(fetch.call_count,109);self.assertIn(47,progress)
         self.assertEqual(server.STATE['scanDone'],109);self.assertEqual(server.STATE['scanStatus'],'complete');self.assertEqual(server.STATE['wuCount'],0)
     def test_partial_scan(self):
         devices=[{'Name':str(i),'Instance':str(i),'Code':0,'Ids':[r'PCI\VEN_10EC&DEV_8168']} for i in range(109)]
         server.STOP.clear();server.change(error='')
-        with patch.object(catalog,'scan_devices',return_value=devices),patch.object(catalog,'fetch_candidates',return_value=([], 'Каталог недоступний; HTTP 429')),patch.object(engine,'ps',return_value={'rows':[]}):server.scan(True)
+        with patch.object(catalog,'scan_devices',return_value=devices),patch.object(catalog,'fetch_candidates',return_value=([], 'Каталог недоступний; HTTP 429')),patch.object(engine,'ps',return_value={'rows':[]}):server.scan(True,allow_pages=True)
         self.assertEqual(server.STATE['scanDone'],1);self.assertEqual(server.STATE['scanStatus'],'partial');self.assertEqual(server.STATE['wuCount'],0);self.assertLess(server.STATE['percent'],100)
     def test_versions(self):
         self.assertGreater(engine.version_tuple('10.10.0.1'),engine.version_tuple('10.9.0.9'))

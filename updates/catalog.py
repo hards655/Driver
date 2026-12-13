@@ -45,7 +45,7 @@ def request(url, archive=False, headers=None):
     # The listing has all OS cards; select by explicit OS and DeviceID.
     # Archive requests retain their original URL and behavior.
     if not archive:url=public_listing_url(url)
-    return build_opener(RestrictedRedirect(archive)).open(Request(url, headers={'User-Agent':'DriverFinder/0.7.25 (public driver lookup)','Accept':'*/*', **(headers or {})}), timeout=20)
+    return build_opener(RestrictedRedirect(archive)).open(Request(url, headers={'User-Agent':'DriverFinder/0.7.26 (public driver lookup)','Accept':'*/*', **(headers or {})}), timeout=20)
 
 class Visible(HTMLParser):
     def __init__(self): super().__init__(convert_charrefs=True); self.parts=[]; self.hidden=0
@@ -279,11 +279,17 @@ def lookup_ids(ids):
             add(usb.group(1))
     return result
 
-def fetch_candidates(ids,target,cache=None,page_reader=None,on_lookup=None,on_metadata=None):
+def fetch_candidates(ids,target,cache=None,page_reader=None,on_lookup=None,on_metadata=None,allow_pages=True):
     errors=[]; successful=0
     lookups=lookup_ids(ids)[:8]
     def notify(hwid,state,detail=''):
         if on_lookup is not None:on_lookup(hwid,state,detail)
+    if not allow_pages:
+        # Consult every known alias locally; a cache miss must never open a listing.
+        lookups = [hwid for hwid in lookup_ids(ids) if target in OS_CHOICES
+                   and catalog_url(hwid, target) in (cache or {})]
+        if not lookups:
+            return [], 'У вбудованому індексі немає прямого ZIP для цього ID та ОС'
     for hwid in lookups:
         notify(hwid,'search')
         try: url=catalog_url(hwid,target)

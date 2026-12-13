@@ -99,7 +99,7 @@ jobs:
         with:
           name: DriverFinderByFilonenko-Windows-x64
           path: artifact
-      - name: Publish v0.7.25 preview
+      - name: Publish v0.7.26 preview
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,12 +115,12 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksum = Join-Path (Get-Location) 'artifact/SHA256.txt'
           "$hash  DriverFinderByFilonenko.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
-          $tag = 'v0.7.25'
+          $tag = 'v0.7.26'
           gh release view $tag --repo $env:GH_REPO 2>$null
           if ($LASTEXITCODE -eq 0) {
             throw 'Release already exists; refusing to overwrite published files.'
           }
-          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.25 TURBO - Windows x64' --prerelease --notes 'Includes bundled aria2 downloads, SetupAPI device identification and optional restore points. SHA256 of source verified before extraction. The build runs the archive own unit tests, Go extraction tests and Windows executable startup/GUI smoke tests. Unsigned preview; physical hardware driver installation and live catalog access are not certified.'
+          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v0.7.26 TURBO - Windows x64' --prerelease --notes 'Uses direct ZIP index lookup by default. Includes bundled aria2 downloads, SetupAPI device identification and optional restore points. SHA256 of source verified before extraction. The build runs the archive own unit tests, Go extraction tests and Windows executable startup/GUI smoke tests. Unsigned preview; physical hardware driver installation and live catalog access are not certified.'
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
           gh release view $tag --repo $env:GH_REPO --json url,assets,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
