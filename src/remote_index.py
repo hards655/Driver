@@ -18,7 +18,7 @@ class RestrictedRedirect(HTTPRedirectHandler):
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
 def fetch(stop=lambda:False):
-    request=Request(URL,headers={'User-Agent':'DriverFinder/3.0-alpha.3','Accept-Encoding':'identity'})
+    request=Request(URL,headers={'User-Agent':'DriverFinder/3.0-alpha.4','Accept-Encoding':'identity'})
     data=bytearray()
     with build_opener(RestrictedRedirect()).open(request,timeout=12) as response:
         while True:

@@ -1,4 +1,4 @@
-name: Build and release DriverFinder v3.0.0-alpha.3
+name: Build and release DriverFinder v3.0.0-alpha.4
 on:
   push:
     branches: [main]
@@ -11,7 +11,7 @@ on:
       - '.github/workflows/windows-single-exe.yml'
   workflow_dispatch:
 concurrency:
-  group: driverfinder-v300alpha3-${{ github.ref }}
+  group: driverfinder-v300alpha4-${{ github.ref }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -78,7 +78,7 @@ jobs:
         with:
           name: DriverFinderByFilonenko-Windows-x64
           path: artifact
-      - name: Publish v3.0.0-alpha.3 preview after tests
+      - name: Publish v3.0.0-alpha.4 preview after tests
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,10 +94,10 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksum = Join-Path (Get-Location) 'artifact/SHA256.txt'
           "$hash  DriverFinderByFilonenko_v2.exe" | Set-Content -LiteralPath $checksum -Encoding ascii
-          $tag = 'v3.0.0-alpha.3'
+          $tag = 'v3.0.0-alpha.4'
           gh release view $tag --repo $env:GH_REPO 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite published files.' }
-          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v2 - v3.0.0-alpha.3 - Windows x64' --prerelease --notes 'Preview: GitHub RAM-only compact index (publish the pinned asset under index/driver-index-26082.dfi), selective DriverPack 7z BitTorrent with pinned aria2 and native verified quiet PnPUtil installation. Live torrent availability and physical hardware remain unverified.'
+          gh release create $tag $asset $checksum --repo $env:GH_REPO --target $env:GITHUB_SHA --title 'Driver finder by Filonenko v2 - v3.0.0-alpha.4 - Windows x64' --prerelease --notes 'Preview: GitHub RAM-only compact index (publish the pinned asset under index/driver-index-26082.dfi), individual ZIP.torrent first, HTTPS ZIP fallback, selective DriverPack 7z BitTorrent with pinned aria2 and native verified quiet PnPUtil installation. Live torrent availability and physical hardware remain unverified.'
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
           gh release view $tag --repo $env:GH_REPO --json url,assets,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }

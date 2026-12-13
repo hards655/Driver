@@ -250,7 +250,7 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None,remote_index=Fals
                     publish({'key':key,'source':'DriverFinder','name':name,'provider':meta['provider'],'hwid':meta['hwid'],
                              'version':str(d.get('Version') or '—')+' → '+meta['version'],
                              'catalogMetadata':meta,'metadataVerdict':verdict,'status':'current' if verdict=='not_newer' else 'review',
-                             'message':note+' · '+meta['pack']+' · '+('BitTorrent: тільки вибраний 7z, INF/CAT ще не перевірено' if torrent else 'ZIP за індексом; доступність та INF/CAT ще не перевірено' if url else 'Прямий ZIP не визначено'),
+                             'message':note+' · '+meta['pack']+' · '+('ZIP torrent → HTTPS ZIP → вибраний 7z; INF/CAT ще не перевірено' if torrent else 'ZIP за індексом; доступність та INF/CAT ще не перевірено' if url else 'Прямий ZIP не визначено'),
                              'transport':'torrent' if torrent else 'https',
                              'directZip':url,'allowed':False,'canCheck':indexed_actionable},
                             {'source':'torrent' if torrent else 'dp','instance':d.get('Instance'),'url':url,'catalog_version':meta['version'],
@@ -260,7 +260,7 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None,remote_index=Fals
                 log(f'{name}: вбудований системний драйвер Windows; пошук у зовнішньому каталозі не потрібен')
             elif d.get('Instance') in local_ready:
                 log(f'{name}: уже є перевірений локальний пакет')
-            elif indexed_actionable and d.get('Instance') not in api_results:
+            elif indexed_actionable and (d.get('Instance') not in api_results or (torrent and url and api_results[d['Instance']][0][0][2]==url)):
                 log(f'{name}: кандидат з GitHub; незалежні джерела Windows залишаються доступними')
             elif not hwids:
                 log(f'{name}: немає підтримуваного Hardware ID')
@@ -320,12 +320,16 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None,remote_index=Fals
                     mark_device(d,status,version,'DriverFinder',note)
                     if verdict in ('newer','missing','vendor'):matches+=1
                     key=secrets.token_hex(8)
+                    torrent_candidate=bool(torrent and can_check and catalog.allowed(url,True) and meta.get('inf') and version)
                     publish({'key':key,'source':'DriverFinder','name':name,
                              'provider':meta.get('provider') or 'Публічний каталог','hwid':hwid,
                              'version':str(d.get('Version') or '—')+' → '+(version or 'не підтверджено'),
                              'catalogMetadata':meta,'directZip':url if len(candidates)==1 and catalog.allowed(url,True) else '',
                              'status':'current' if verdict=='not_newer' else 'review','message':note,
-                             'metadataVerdict':verdict,'allowed':False,'page':page,'canCheck':bool(can_check)},
+                             'metadataVerdict':verdict,'allowed':False,'page':page,'canCheck':bool(can_check),
+                             'transport':'torrent' if torrent_candidate else 'https'},
+                            {'source':'torrent' if torrent_candidate else 'dp','instance':d.get('Instance'),'url':url,'catalog_version':version,
+                             'catalog_inf':meta['inf'],'torrent_meta':dict(meta,zip=url)} if torrent_candidate else
                             {'source':'dp','instance':d.get('Instance'),'url':url,'catalog_version':version})
                     log(f'{name}: {note}')
                     change(detail=None)
@@ -557,7 +561,7 @@ def check_package(key,shared_probe=None,finish=True,devices=None):
             def charge(n):
                 if STOP.is_set():raise RuntimeError('Зупинено')
                 if shared_probe is not None:
-                    if shared_probe.downloaded+n>shared_probe.max_download:raise ValueError('Пакет перевищує залишок ліміту групи; перевірте окремо')
+                    if shared_probe.downloaded+n>shared_probe.max_download:raise torrentpack.BudgetExceeded('Пакет перевищує залишок ліміту групи; перевірте окремо')
                     shared_probe.downloaded+=n
             def torrent_phase(msg):
                 change(phase=msg+' · '+row['name'],detail=None);log(msg)
@@ -589,7 +593,7 @@ def check_package(key,shared_probe=None,finish=True,devices=None):
                    version=str(device.get('Version') or '—')+' → '+(result['version'] if result else 'не підтверджено'),message=note)
         log(row['source']+' · '+row['name']+': '+note)
     except Exception as e:
-        row_status(key,status='review',allowed=False,canCheck=False,message=str(e)[:400])
+        row_status(key,status='review',allowed=False,canCheck=(type(e).__name__=='BudgetExceeded' and not STOP.is_set()),message=str(e)[:400])
         log(row['name']+': '+str(e))
     finally:
         if prepared is not None:prepared.cleanup()

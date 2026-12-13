@@ -18,3 +18,7 @@ See [the index guide](src/DRIVERPACK_INDEX.md). The new path turns local metadat
 ## Alpha.3: GitHub index and BitTorrent
 
 See [the index guide](src/DRIVERPACK_INDEX.md). Publish the supplied compact index in [index/](index/README.md) once; no end-user database installation. BitTorrent selects only the exact DP_*.7z archive, extracts the indexed driver directory and uses existing INF/CAT and Windows ranking guards before quiet installation. Live torrent availability and hardware installation are unverified.
+
+## Alpha.4
+
+DriverPack ZIP.torrent first, HTTPS ZIP fallback, exact 7z torrent as last resort when indexed. Same verification and quiet installation guards. GitHub index still needs its pinned asset at `index/driver-index-26082.dfi`. Live peer availability and physical hardware remain unverified.

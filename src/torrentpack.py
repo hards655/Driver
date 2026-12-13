@@ -1,7 +1,7 @@
 """Selective official DriverPack torrent transport; never execute pack contents."""
 import hashlib, os, re, subprocess, tempfile, time, zipfile, io
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError
 
@@ -70,8 +70,14 @@ def txt(value):
     if not isinstance(value,bytes):raise ValueError('Некоректне ім’я torrent')
     return safe_component(value.decode('utf-8'))
 
-def select(data,pack):
-    if not re.fullmatch(r'DP_[A-Za-z0-9_-]+\.7z',pack or '',re.I):raise ValueError('Некоректна назва пакета')
+class BudgetExceeded(ValueError):
+    """Do not fall back to other transports after exceeding a user-approved budget."""
+
+def select(data,pack,zip_only=False):
+    if zip_only:
+        safe_component(pack)
+        if not pack.lower().endswith('.zip'):raise ValueError('Некоректна назва ZIP')
+    elif not re.fullmatch(r'DP_[A-Za-z0-9_-]+\.7z',pack or '',re.I):raise ValueError('Некоректна назва пакета')
     meta=decode(data);info=meta.get(b'info')
     if not isinstance(info,dict):raise ValueError('Відсутня секція info')
     root=txt(info[b'name'])
@@ -94,6 +100,7 @@ def select(data,pack):
     piece=info.get(b'piece length');hashes=info.get(b'pieces')
     if type(piece)!=int or not 0<piece<=32*1024**2 or not isinstance(hashes,bytes) or len(hashes)!=20*((total+piece-1)//piece) or total>1024**4:
         raise ValueError('Некоректні хеші частин torrent')
+    if zip_only and len(files)!=1:raise ValueError('Очікується торрент одного ZIP, не повна колекція')
     if len(found)!=1:raise ValueError('Точний пакет '+pack+' відсутній або неоднозначний у torrent')
     idx,path,n=found[0]
     if not 0<n<=MAX_PACK:raise ValueError('Пакет перевищує ліміт 2 ГіБ')
@@ -111,7 +118,7 @@ class Redirect(HTTPRedirectHandler):
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
 def get(url,hosts,limit,stop):
-    request=Request(url,headers={'User-Agent':'DriverFinder/3.0-alpha.3','Accept-Encoding':'identity'})
+    request=Request(url,headers={'User-Agent':'DriverFinder/3.0-alpha.4','Accept-Encoding':'identity'})
     data=bytearray()
     with build_opener(Redirect(hosts)).open(request,timeout=15) as r:
         while True:
@@ -135,7 +142,7 @@ def metadata(pack,stop):
         if host in blocked:continue
         try:return select(get(url,{'dl.driverpack.io','dl.drp.su'},MAX_META,stop),pack)
         except Exception as e:
-            if isinstance(e,HTTPError) and e.code in (403,429):blocked.update(('dl.driverpack.io','dl.drp.su'))
+            if isinstance(e,HTTPError) and e.code in (403,429):raise
             errors.append(str(e)[:140])
     raise RuntimeError('DriverPack torrent недоступний: '+'; '.join(errors))
 
@@ -148,9 +155,28 @@ def aria(root,stop):
         exe=root/'aria2c.exe';exe.write_bytes(z.read(entries[0]))
     return exe
 
+def zip_torrent_url(url):
+    import catalog
+    if not isinstance(url,str) or not catalog.allowed(url,True):raise ValueError('Неприпустима адреса ZIP')
+    u=urlsplit(url)
+    if u.query or u.fragment:raise ValueError('Неприпустима адреса ZIP')
+    # Reject encoded traversal, escaped separators, Windows special names and ADS.
+    for component in u.path.split('/')[1:]:
+        decoded=unquote(component)
+        safe_component(decoded)
+        if '%' in decoded:raise ValueError('Неоднозначний шлях ZIP')
+    return url+'.torrent',safe_component(unquote(u.path.rsplit('/',1)[-1]))
+
+def zip_metadata(url,stop):
+    torrent_url,filename=zip_torrent_url(url)
+    return select(get(torrent_url,{'dl.driverpack.io','dl.drp.su'},MAX_META,stop),filename,zip_only=True)
+
 def download(root,pack,stop,charge,emit):
-    idx,path,n,raw=metadata(pack,stop)
-    charge(n) # reserve batch budget BEFORE fetching any pieces
+    return download_selection(root,metadata(pack,stop),pack,stop,charge,emit)
+
+def download_selection(root,selection,pack,stop,charge,emit,deadline_seconds=1800):
+    idx,path,n,raw=selection
+    charge(n) # reserve budget BEFORE fetching any pieces
     torrent=root/'selection.torrent';torrent.write_bytes(raw)
     exe=aria(root,stop);destination=root/'download';destination.mkdir()
     args=[str(exe),'--no-conf=true','--enable-rpc=false','--check-integrity=true','--seed-time=0',
@@ -161,7 +187,7 @@ def download(root,pack,stop,charge,emit):
     emit('BitTorrent · '+pack)
     proc=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                           cwd=root,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    deadline=time.monotonic()+1800
+    deadline=time.monotonic()+deadline_seconds
     try:
         while proc.poll() is None:
             if stop() or time.monotonic()>deadline:raise RuntimeError('BitTorrent зупинено або вичерпано час')
@@ -173,7 +199,7 @@ def download(root,pack,stop,charge,emit):
     import offline
     result=destination.joinpath(*path)
     if not all(offline.regular(destination.joinpath(*path[:i])) for i in range(1,len(path)+1)) or not result.is_file() or result.stat().st_size!=n:
-        raise ValueError('Вибраний 7z не завантажено повністю')
+        raise ValueError('Вибраний архів не завантажено повністю')
     return result
 
 def extract(archive,root,meta):
@@ -210,15 +236,79 @@ def extract(archive,root,meta):
     offline.safe_inf(actual,root)
     return actual
 
+def extract_zip(archive,root,meta):
+    """ZIP is already one driver package; require the exact catalog INF."""
+    import engine,offline
+    name=safe_component(meta['inf'])
+    if not name.lower().endswith('.inf'):raise ValueError('Некоректний INF')
+    engine.safe_extract(archive,root)
+    matches=[p for p in root.rglob('*') if p.is_file() and p.name.casefold()==name.casefold()]
+    if len(matches)!=1:raise ValueError('Точний INF у ZIP відсутній або неоднозначний')
+    return offline.safe_inf(matches[0],root)
+
+def direct_zip(url,root,stop,charge,emit):
+    import catalog
+    zip_torrent_url(url) # same strict URL validation for HTTPS
+    dest=root/'driver.zip'
+    reserved=0
+    def progress(done,total):
+        nonlocal reserved
+        if stop():raise RuntimeError('Зупинено')
+        required=max(done,total)
+        if required>MAX_PACK:raise ValueError('ZIP перевищує ліміт 2 ГіБ')
+        if required>reserved:
+            charge(required-reserved);reserved=required
+    emit('Резервне завантаження ZIP через HTTPS')
+    catalog.download_zip(url,dest,progress)
+    return dest
+
+def transport_fallback(exc,stop):
+    if stop() or isinstance(exc,BudgetExceeded):raise exc
+    # Do not use fallback to evade access restrictions or rate limits.
+    if isinstance(exc,HTTPError) and exc.code in (403,429):raise exc
+
 def prepare(meta,stop,charge,emit):
-    """Caller owns returned TemporaryDirectory until install/next scan."""
+    """Prefer a small ZIP torrent, then HTTPS ZIP, then exact 7z collection file.
+    The verified package is reused by PnPUtil. Never fall back after an INF or
+    archive integrity rejection; only switch on failed transport.
+    """
     temp=tempfile.TemporaryDirectory(prefix='df-torrent-',ignore_cleanup_errors=True)
     try:
-        root=Path(temp.name)
-        archive=download(root,meta['pack'],stop,charge,emit)
+        root=Path(temp.name);target=root/'package'
+        archive=None;is_zip=False;errors=[]
+        url=meta.get('zip') or ''
+        if url:
+            try:
+                _,name=zip_torrent_url(url)
+                selection=zip_metadata(url,stop)
+                folder=root/'zip-torrent';folder.mkdir()
+                archive=download_selection(folder,selection,name,stop,charge,emit,deadline_seconds=180)
+                is_zip=True
+            except Exception as e:
+                transport_fallback(e,stop)
+                errors.append('ZIP torrent: '+str(e)[:180])
+                emit('ZIP torrent недоступний; перевіряємо HTTPS')
+            if archive is None:
+                try:
+                    folder=root/'https';folder.mkdir()
+                    archive=direct_zip(url,folder,stop,charge,emit)
+                    is_zip=True
+                except Exception as e:
+                    transport_fallback(e,stop)
+                    errors.append('HTTPS ZIP: '+str(e)[:180])
+        if archive is None:
+            if not meta.get('pack') or not meta.get('directory'):
+                raise RuntimeError('Пакет недоступний: '+'; '.join(errors))
+            if errors:emit('ZIP недоступний; вибираємо точний 7z з DriverPack torrent')
+            folder=root/'pack-torrent';folder.mkdir()
+            archive=download(folder,meta['pack'],stop,charge,emit)
         if stop():raise RuntimeError('Зупинено')
-        emit('Розпакування лише вибраного каталогу 7z')
-        target=root/'package';inf=extract(archive,target,meta)
+        if is_zip:
+            emit('Розпакування ZIP та перевірка точного INF')
+            inf=extract_zip(archive,target,meta)
+        else:
+            emit('Розпакування лише вибраного каталогу 7z')
+            inf=extract(archive,target,meta)
         if stop():raise RuntimeError('Зупинено')
         return temp,target,inf
     except BaseException:
