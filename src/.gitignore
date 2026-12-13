@@ -1,0 +1,5 @@
+.buildenv/
+__pycache__/
+dist/
+*.pyc
+native/payload.zip
