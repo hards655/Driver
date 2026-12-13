@@ -1,4 +1,4 @@
-# Driver finder by Filonenko v2 — 0.7.26
+# Driver finder by Filonenko v2 — 3.0.0-alpha.2
 
 The maintained source is in `src/`. There is no patch folder or patch-application step. Previous releases and source are preserved in Git history.
 
@@ -10,3 +10,7 @@ The maintained source is in `src/`. There is no patch folder or patch-applicatio
 - Microsoft lookups are bounded and deduplicated (64 searches and 160 detail requests per scan), stop on 403/429, and show partial status if limited. Metadata is not a guarantee that Windows will install a driver. The existing INF/CAT, Windows ranking, restore point, PnPUtil and post-install device verification are retained.
 
 Build on Windows x64 with Python 3.12, Go and WebView2 prerequisites: run `src/Build-Single-EXE.cmd` or `python src/build.py`. GitHub Actions builds and tests the tracked source, then publishes the EXE and SHA256 as a new prerelease. The old release is not overwritten. Live DriverPack access and physical-hardware installations are not certified.
+
+## DriverPack SQLite alpha.2
+
+See [the index guide](src/DRIVERPACK_INDEX.md). The new path turns local metadata into candidate HTTPS repack ZIPs, verifies the indexed INF/version and Windows ranking before quiet native installation, and optionally uses a local ZIP cache. The supplied archive contains metadata, not driver packages. CDN availability and real hardware are not certified.

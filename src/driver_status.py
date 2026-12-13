@@ -145,7 +145,7 @@ def choose_native(d,files):
 class Probe:
     def __init__(self,root,stop,emit,max_archive=MAX_ARCHIVE,max_download=MAX_DOWNLOAD,full=False):
         self.root=Path(root);self.stop=stop;self.emit=emit
-        self.downloaded=0;self.expanded=0;self.cache={};self.max_archive=max_archive;self.max_download=max_download;self.full=full;self.ms_details={};self.ms_budget=24;self.ms_blocked=False
+        self.downloaded=0;self.expanded=0;self.cache={};self.max_archive=max_archive;self.max_download=max_download;self.full=full;self.ms_details={};self.ms_budget=24;self.ms_blocked=False;self.dp_blocked=False
     def files(self,url,source="dp"):
         if url in self.cache:
             files,note=self.cache[url]
@@ -153,6 +153,7 @@ class Probe:
         result=([],'Не перевірено')
         try:
             if self.stop():raise RuntimeError('Сканування зупинено')
+            if source!='mscab' and self.dp_blocked:raise RuntimeError('DriverPack: нові завантаження зупинено після HTTP 403/429')
             if self.downloaded>=self.max_download:raise RuntimeError('Вичерпано ліміт завантажень для сканування')
             folder=self.root/str(len(self.cache));folder.mkdir()
             archive=folder/('driver.cab' if source=='mscab' else 'driver.zip');last=0
@@ -188,6 +189,7 @@ class Probe:
             files=[p for p in target.rglob('*') if p.is_file() and p.suffix.lower()=='.inf']
             result=(files,'')
         except Exception as e:
+            if source!='mscab' and getattr(e,'code',None) in (403,429):self.dp_blocked=True
             result=([],str(e)[:250])
         self.cache[url]=result
         return result

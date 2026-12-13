@@ -186,21 +186,22 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
         if local_count and not STOP.is_set():
             log(f'DriverFinder: локальна база, {local_count} INF; зовнішній каталог не потрібен')
             scan_local(devices,index,issues)
-    if use_dp and not local_count and not STOP.is_set():
+    local_ready={r.get('instance') for r in PRIVATE.values() if r.get('source')=='local'}
+    if use_dp and not STOP.is_set() and len(local_ready)<len([d for d in devices if not inbox_device(d)]):
         change(finderMode='online')
         target=catalog.default_os();cache=catalog.public_index(target);matches=errors=0;processed=0;blocked=False
         reader=prefetch.read if prefetch else None
         api_results={}
         index_results={}
         try:
-            index_results=dp_index.lookup([d for d in devices if not inbox_device(d)],target,STOP.is_set)
+            index_results=dp_index.lookup([d for d in devices if not inbox_device(d) and d.get('Instance') not in local_ready],target,STOP.is_set)
             if index_results:log(f'DriverPack SQLite: {len(index_results)} збігів без завантаження')
         except Exception as e:log('DriverPack SQLite: '+str(e)[:200])
         api_restricted=None
         skipped=0
         if target and not STOP.is_set():
             try:
-                api_results=drp_api.lookup([d for d in devices if not inbox_device(d) and d.get('Instance') not in index_results],target)
+                api_results=drp_api.lookup([d for d in devices if not inbox_device(d) and d.get('Instance') not in local_ready],target)
                 if api_results:log(f'DriverPack Delorean API: {len(api_results)} ZIP; INF/CAT verification required')
             except HTTPError as e:
                 log(f'DriverPack Delorean API: HTTP {e.code}')
@@ -219,31 +220,45 @@ def scan_with_versions(use_dp,probe,prefetch=None,wu_pool=None):
         import re
         # Resolve local published links before any remote access restriction.
         def cached_priority(d):
-            if inbox_device(d):return 2
-            return 0 if d.get('Instance') in api_results or any(catalog.catalog_url(h,target) in cache for h in device_lookup_ids(d)) else 1
+            if inbox_device(d) or d.get('Instance') in local_ready:return 2
+            return 0 if d.get('Instance') in api_results or d.get('Instance') in index_results or any(catalog.catalog_url(h,target) in cache for h in device_lookup_ids(d)) else 1
         ordered=sorted(devices,key=lambda d:(cached_priority(d),lookup_order(d))) if target else sorted(devices,key=lookup_order)
         if prefetch and not api_restricted:
             log('TURBO: до 3 паралельних запитів; обмеження частоти та ручна перевірка збережені')
-            ordered=prefetch.devices(ordered,lambda d:[] if blocked or inbox_device(d) or d.get('Instance') in api_results else device_lookup_ids(d),target,cache)
+            ordered=prefetch.devices(ordered,lambda d:[] if blocked or inbox_device(d) or d.get('Instance') in local_ready or d.get('Instance') in api_results or d.get('Instance') in index_results else device_lookup_ids(d),target,cache)
         for d in ordered:
             if STOP.is_set():break
             name=d.get('Name') or 'Невідомий пристрій'
             change(phase=f'DriverFinder · {processed} із {len(devices)} пристроїв',detail=None)
             hwids=device_lookup_ids(d)
+            indexed_actionable=False
+            meta=index_results.get(d.get('Instance'))
+            if meta:
+                verdict,note=metadata_compare.verdict(d,meta)
+                url=meta.get('zip') or ''
+                api=api_results.get(d.get('Instance'))
+                same_url=bool(api and api[0] and api[0][0][2]==url)
+                indexed_actionable=bool(url and catalog.allowed(url,True) and d.get('Instance')
+                    and (d.get('Code')==28 or engine.dp_update_allowed(d))
+                    and not engine.RISK.search(name) and verdict!='not_newer')
+                if not same_url:
+                    status={'newer':'offered','missing':'missing','vendor':'offered','not_newer':'catalog_current'}.get(verdict,initial_status(d))
+                    mark_device(d,status,meta['version'],'DriverPack SQLite',note)
+                    key=secrets.token_hex(8)
+                    publish({'key':key,'source':'DriverFinder','name':name,'provider':meta['provider'],'hwid':meta['hwid'],
+                             'version':str(d.get('Version') or '—')+' → '+meta['version'],
+                             'catalogMetadata':meta,'metadataVerdict':verdict,'status':'current' if verdict=='not_newer' else 'review',
+                             'message':note+' · '+meta['pack']+' · '+('ZIP за індексом; доступність та INF/CAT ще не перевірено' if url else 'Прямий ZIP не визначено'),
+                             'directZip':url,'allowed':False,'canCheck':indexed_actionable},
+                            {'source':'dp','instance':d.get('Instance'),'url':url,'catalog_version':meta['version'],
+                             'catalog_inf':meta['inf']} if indexed_actionable else {'source':'catalog-only'})
+                    if verdict in ('newer','missing','vendor'):matches+=1
             if inbox_device(d):
                 log(f'{name}: вбудований системний драйвер Windows; пошук у зовнішньому каталозі не потрібен')
-            elif d.get('Instance') in index_results:
-                meta=index_results[d['Instance']]
-                verdict,note=metadata_compare.verdict(d,meta)
-                status={'newer':'offered','missing':'missing','vendor':'offered','not_newer':'catalog_current'}.get(verdict,initial_status(d))
-                mark_device(d,status,meta['version'],'DriverPack SQLite',note)
-                key=secrets.token_hex(8)
-                publish({'key':key,'source':'DriverFinder','name':name,'provider':meta['provider'],'hwid':meta['hwid'],
-                         'version':str(d.get('Version') or '—')+' → '+meta['version'],
-                         'catalogMetadata':meta,'metadataVerdict':verdict,'status':'current' if verdict=='not_newer' else 'review',
-                         'message':note+' · '+meta['pack']+' · торрент-завантаження ще не підключено',
-                         'allowed':False,'canCheck':False},{'source':'catalog-only'})
-                if verdict in ('newer','missing','vendor'):matches+=1
+            elif d.get('Instance') in local_ready:
+                log(f'{name}: уже є перевірений локальний пакет')
+            elif indexed_actionable and d.get('Instance') not in api_results:
+                log(f'{name}: ZIP-кандидат з SQLite; незалежні джерела Windows залишаються доступними')
             elif not hwids:
                 log(f'{name}: немає підтримуваного Hardware ID')
             else:
@@ -525,6 +540,9 @@ def check_package(key,shared_probe=None,finish=True,devices=None):
                         'встановлено '+str(device.get('Version'))+', знайдено '+newest+'. CAB не завантажувався.')
                 return None,note
             files,note=probe.files(private['url'],private['source'])
+            if private.get('catalog_inf'):
+                files=[p for p in files if p.name.casefold()==private['catalog_inf'].casefold()]
+                if not files and not note:note='INF з індексу відсутній у завантаженому ZIP'
             result=None
             if not note:result,note=driver_status.choose(device,files)
             if result and private.get('catalog_version') and engine.version_tuple(result['version'])!=engine.version_tuple(private['catalog_version']):
@@ -544,7 +562,9 @@ def check_package(key,shared_probe=None,finish=True,devices=None):
                 mark_device(d,result['status'],result['version'],row['source'],note)
         eligible=bool(result and result['status'] in ('outdated','missing') and not STOP.is_set())
         if eligible:
-            with LOCK:private['expected_version']=result['version']
+            with LOCK:
+                private['expected_version']=result['version']
+                if result.get('provider'):private['expected_provider']=result['provider']
         outcome='ready' if eligible else 'current' if result and result['status'] in ('current','catalog-current') else 'review'
         row_status(key,status=outcome,allowed=eligible,canCheck=False,
                    version=str(device.get('Version') or '—')+' → '+(result['version'] if result else 'не підтверджено'),message=note)

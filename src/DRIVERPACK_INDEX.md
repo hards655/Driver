@@ -1,2 +1,7 @@
-# v3 preview
-Place db.sqlite at %LOCALAPPDATA%/DriverFinder/index/db.sqlite or set DF_DRIVERPACK_DB. Enable DriverPack scan. SQLite results are metadata only; torrent installation is not implemented. Existing Microsoft and Windows Update paths remain.
+# DriverPack SQLite — v3.0.0-alpha.2
+
+Extract index/db.sqlite from the separately supplied DriverPack archive; put it in %LOCALAPPDATA%/DriverFinder/index/db.sqlite, beside the outer EXE under index/, or set DF_DRIVERPACK_DB to its full path. The database is read-only and not bundled. Enable the DriverPack checkbox.
+
+The supplied DriverPack_17.10.14-26082 archive contains the 748,748,800-byte catalog but no actual DP_*.7z driver packs. Its JavaScript examples and existing known ZIPs establish the repack naming pattern. The HTTPS ZIP path reconstructed from pack and directory is a candidate, not a confirmed download. No packages are downloaded during scanning. Delorean, Microsoft Catalog and Windows Update remain independent. An explicit check/update obtains the selected ZIP, requires the indexed INF and version, uses Windows ranking and CAT checks, and installs via hidden PnPUtil only after user consent and restore-point safeguards. No vendor setup EXE, force install, signature bypass, or automatic restart.
+
+Optional local ZIP cache: set DF_DRIVERPACK_ZIPS to a directory mirroring the CDN path after /driverpacks/repack/ (e.g. Sounds_Realtek/Realtek/FORCED/10x64/9273_Conexant/Realtek-FORCED-10x64-9273_Conexant-drp.zip). Alternatively extract actual driver packs into Drivers beside the EXE for the offline INF scanner. A SQLite index alone cannot install a driver. Torrent downloading is not implemented. CDN reachability and physical Windows installations require validation.

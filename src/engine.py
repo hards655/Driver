@@ -153,12 +153,16 @@ def install_dp(row,emit):
             catalog.download_zip(row['url'],archive,progress)
             emit('Перевірка INF та підпису',None);safe_extract(archive,unpacked)
             files=(p for p in unpacked.rglob('*') if p.suffix.lower()=='.inf' and p.is_file())
+        if row.get('catalog_inf'):
+            files=[p for p in files if p.name.casefold()==row['catalog_inf'].casefold()]
         native=bool(device.get('NativeMatch'))
         if native:
             import driver_status
             selected,note=driver_status.choose(device,list(files))
             if not selected or selected['status'] not in ('outdated','missing') or (row.get('expected_version') and version_tuple(selected['version'])!=version_tuple(row['expected_version'])):
                 return {'outcome':'skip','message':note}
+            if row.get('expected_provider') and not driver_status.same_vendor(selected.get('provider'),row['expected_provider']):
+                return {'outcome':'skip','message':'Виробник пакета змінився після перевірки'}
             files=[selected['path']]
         candidates=[]
         observed=version_tuple(row.get('expected_version'))
@@ -185,7 +189,11 @@ def install_dp(row,emit):
             if not sig.get('ok'): return {'outcome':'skip','message':'Недійсний або неперевірений цифровий підпис CAT'}
         emit('Встановлення через PnPUtil',None)
         exe=Path(os.environ['SystemRoot'])/'System32/pnputil.exe'
-        proc=subprocess.run([str(exe),'/add-driver',str(p),'/install'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
+        # Quiet native installation, without vendor EXEs, force or automatic restart.
+        try:
+            proc=subprocess.run([str(exe),'/add-driver',str(p),'/install'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW,timeout=180,check=False)
+        except subprocess.TimeoutExpired:
+            return {'outcome':'error','message':'PnPUtil не завершився за 180 секунд; повторно проскануйте обладнання'}
         if proc.returncode not in (0,3010): return {'outcome':'error','message':f'PnPUtil: код {proc.returncode}'}
         # Exit code 0 can mean staged but not selected. Confirm device state, not merely command success.
         if proc.returncode==3010: return {'outcome':'skip','reboot':True,'message':'Пакет додано; перевірка після перезавантаження'}
@@ -196,7 +204,10 @@ def install_dp(row,emit):
             installed=version_tuple(d.get('Version')) if d else None
             # Confirm the device now runs exactly the package version (this also
             # covers a vendor driver whose number is lower than Microsoft's generic one).
-            if d and d.get('Code')==0 and installed is not None and (installed==target_version or (missing and target_version is None)):
+            if d and d.get('Code')==0 and installed is not None and installed==target_version:
+                import driver_status
+                expected=driver_status.inf_provider(p)
+                if expected and not driver_status.same_vendor(expected,d.get('Provider')):continue
                 return {'outcome':'done','message':'Windows підтвердила драйвер '+'.'.join(map(str,installed))}
         if installed is not None and current is not None and installed==current:
             return {'outcome':'skip','message':'Пакет додано, але Windows залишила поточний драйвер '+'.'.join(map(str,current))}

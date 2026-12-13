@@ -4,23 +4,23 @@
       "Major": 3,
       "Minor": 0,
       "Patch": 0,
-      "Build": 0
+      "Build": 2
     },
     "ProductVersion": {
       "Major": 3,
       "Minor": 0,
       "Patch": 0,
-      "Build": 0
+      "Build": 2
     }
   },
   "StringFileInfo": {
     "CompanyName": "Filonenko",
     "FileDescription": "Driver finder by Filonenko v2",
-    "FileVersion": "3.0.0.0",
+    "FileVersion": "3.0.0.2",
     "InternalName": "DriverFinder",
     "OriginalFilename": "DriverFinderByFilonenko_v2.exe",
     "ProductName": "Driver finder by Filonenko v2",
-    "ProductVersion": "3.0.0.0"
+    "ProductVersion": "3.0.0.2"
   },
   "VarFileInfo": {
     "Translation": {

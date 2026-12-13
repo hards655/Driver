@@ -328,6 +328,28 @@ def download_zip(url,dest,progress=lambda done,total:None):
     if dest.exists() or tmp.exists(): raise FileExistsError('Файл уже існує. Виберіть інше ім’я.')
     created=False
     try:
+        # Optional local repack cache mirrors the path below /driverpacks/repack/.
+        cache_root=os.environ.get('DF_DRIVERPACK_ZIPS')
+        if cache_root and allowed(url,True):
+            import offline, zipfile
+            relative=unquote(urlsplit(url).path).removeprefix('/driverpacks/repack/')
+            parts=relative.split('/')
+            if parts and all(x not in ('','.','..') and not any(ch in x for ch in '\\:') for x in parts):
+                root=Path(cache_root).absolute();local=root.joinpath(*parts)
+                if offline.regular(root) and all(offline.regular(root.joinpath(*parts[:i])) for i in range(1,len(parts)+1)) and local.is_file():
+                    expected=local.stat().st_size
+                    if expected>2*1024**3:raise ValueError('Локальний ZIP перевищує ліміт 2 ГБ')
+                    if not zipfile.is_zipfile(local):raise ValueError('Локальний ZIP пошкоджено')
+                    with local.open('rb') as r,tmp.open('xb') as f:
+                        created=True;total=0
+                        while True:
+                            chunk=r.read(256*1024)
+                            if not chunk:break
+                            total+=len(chunk)
+                            if total>expected:raise ValueError('Локальний ZIP змінився')
+                            f.write(chunk);progress(total,expected)
+                    if total!=expected or not zipfile.is_zipfile(tmp):raise ValueError('Локальний ZIP неповний')
+                    tmp.rename(dest);return
         with request(url,True) as r, tmp.open('xb') as f:
             created=True
             first=r.read(4)
